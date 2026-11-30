@@ -15,6 +15,8 @@ Scan the `oracle-sql/` directory for all SQL files. List them with basic metadat
 
 Before analyzing, read [semantic-differences.md](../skills/oracle-tsql-reference/references/semantic-differences.md) from the [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) skill. Look up mappings in its other reference files rather than relying on memory.
 
+Read the target platform from `migration-target.json` at the repository root (Copilot CLI: `get_migration_target`), with the rules in [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md). If `platform` is `null`, the file is missing or it has errors, **ask the user** which platform the code will run on, and for Azure SQL Managed Instance which update policy the instance uses ([Choosing the target](../skills/oracle-tsql-reference/references/target-platforms.md#choosing-the-target)). Save the answer with `set_migration_target`, or edit the file, before you evaluate. When you run as a sub-agent and can't ask, stop and report that the target is missing.
+
 ### 2. Analyze Each File
 
 For each file, identify:
@@ -98,6 +100,13 @@ Record the source Oracle version from the file header, the user, or the features
 
 For a feature that isn't listed there, or isn't covered by the reference files, look it up with the Oracle Database Documentation MCP (`search_oracle_database_documentation`) before rating its risk. Follow [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions) and cite the `docs.oracle.com` page in the report.
 
+#### Target Platform
+Record the target from `migration-target.json` in the evaluation summary. Rate each mapping against it:
+- **Version-dependent mappings.** Where the best mapping depends on the target engine or compatibility level (`REGEXP_*`, `GREATEST`, `DATETRUNC`, `GENERATE_SERIES`, `TRIM(LEADING …)`, JSON), name the one the target allows ([features by engine](../skills/oracle-tsql-reference/references/target-platforms.md#features-by-engine-and-compatibility-level)).
+- **Azure targets.** Raise a finding for every Oracle feature whose usual replacement the platform lacks ([what the container can't check](../skills/oracle-tsql-reference/references/target-platforms.md#what-the-container-cant-check)). Examples: database links on Azure SQL Database, `DBMS_SCHEDULER` without SQL Server Agent, `UTL_FILE` without local files, `SYSDATE` on a UTC clock.
+- **Unknown MI update policy.** Add a 🟡 finding that the plan assumes SQL Server 2025, and say how to confirm the policy.
+- **Collation.** If `collation` is set in `migration-target.json`, record it as the Target Collation. Otherwise recommend one and record it.
+
 #### Data-Dependent Mappings
 When a mapping depends on the data (bare `NUMBER`, `NUMBER(1)`–`NUMBER(4)`, `DATE` time parts, `TIMESTAMP(8|9)`, nullable or string `UNIQUE` keys, `CHAR`-semantics lengths), mark it **pending profiling**. Generate the matching Oracle queries from the [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md) skill for report section 1.7.
 
@@ -153,6 +162,7 @@ Write the full report skeleton with **Part 1: Evaluation** filled in and placeho
 > - **Objects**: <count by type, e.g., "2 procedures, 1 function, 3 tables">
 > - **Complexity**: <rating> — <one-line reason>
 > - **Source Oracle Version**: <declared or inferred, e.g. "19c (declared)" or "12.1+ (uses identity columns)" or "unknown — no version-specific features">
+> - **Target Platform**: <from migration-target.json, e.g. "Azure SQL Managed Instance (SQL Server 2025 update policy); compatibility level 170; compile test image mcr.microsoft.com/mssql/server:2025-latest">
 > - **Target Collation**: <e.g. "SQL_Latin1_General_CP1_CI_AS (default) — case-only duplicates pending profiling">
 > - **Critical Findings**: <count>
 > - **Warnings**: <count>
@@ -314,6 +324,7 @@ When asked to evaluate all files or the entire `oracle-sql/` folder:
 
 > ### Executive Summary
 > - **Total Files**: X
+> - **Target Platform**: <from migration-target.json>
 > - **Complexity Distribution**: X 🟢 / X 🟡 / X 🟠 / X 🔴
 > - **Total Critical Findings**: X across Y files
 > - **Total Warnings**: X
@@ -341,6 +352,6 @@ When asked to evaluate all files or the entire `oracle-sql/` folder:
 
 ## References
 
-- Rules and their sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md) · [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md)
+- Rules and their sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md) · [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md)
 - [Oracle Database 19c SQL Language Reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/) · [PL/SQL Language Reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/) · [Oracle 23ai new features (SQL)](https://docs.oracle.com/en/database/oracle/oracle-database/23/nfcoa/appdev_sql.html)
 - [SSMA for Oracle](https://learn.microsoft.com/en-us/sql/ssma/oracle/sql-server-migration-assistant-for-oracle-oracletosql) — Microsoft's assessment and conversion tool for this direction · [Oracle to SQL Server migration guide](https://learn.microsoft.com/en-us/sql/sql-server/migrate/guides/oracle-to-sql-server)

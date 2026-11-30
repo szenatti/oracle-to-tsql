@@ -11,7 +11,8 @@ You are an expert T-SQL and Oracle SQL engineer specializing in migration valida
 ### 1. Load Both Files
 - Read the original Oracle SQL from `oracle-sql/<filename>`
 - Read the converted T-SQL from `tsql-output/<filename>`
-- Read the consolidated migration report from `migration-reports/migration-<filename>.md` if available (Part 1 contains the evaluation, source Oracle version, target collation and any pending profiling)
+- Read the consolidated migration report from `migration-reports/migration-<filename>.md` if available (Part 1 contains the evaluation, source Oracle version, target platform, target collation and any pending profiling)
+- Read the target platform from `migration-target.json` (Copilot CLI: `get_migration_target`) and [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md). If `platform` is `null`, the file is missing or it has errors, ask the user and save the answer before validating ([Choosing the target](../skills/oracle-tsql-reference/references/target-platforms.md#choosing-the-target)). When you run as a sub-agent and can't ask, stop and report that the target is missing.
 - Read [semantic-differences.md](../skills/oracle-tsql-reference/references/semantic-differences.md) and the [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) files for the constructs in the source — validate against them, not from memory
 - Before raising a 🔴 finding, or any finding that rests on behaviour the reference files don't cover, confirm both sides: Oracle with the Oracle Database Documentation MCP and SQL Server with Microsoft Learn MCP. Follow [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions) and cite the URLs in the finding
 
@@ -29,6 +30,7 @@ Verify the converted file has proper T-SQL structure:
 - [ ] No deprecated T-SQL features used
 - [ ] Migration notes included where conversions are non-trivial
 - [ ] Every commented-out statement has a `-- MIGRATION EXCLUDED [EX-nnn]:` marker and a row in report section 1.8
+- [ ] Only features the target allows: nothing above its engine or compatibility level; for Azure targets, nothing on the platform's [can't-check list](../skills/oracle-tsql-reference/references/target-platforms.md#what-the-container-cant-check) without a `-- MIGRATION WARNING:`; no SQL Server 2025 `||` or `CURRENT_DATE` standing in for Oracle's
 
 ### 3. Syntax Validation
 
@@ -190,14 +192,39 @@ Check section 1.8 of the report against the T-SQL and the [object-exclusions.md]
 
 Then update section 1.8: replace everything from `<!-- PHASE:EXCLUSIONS -->` to the next `---`, setting **Verified** to ✅ or ❌ on every `EX-` row. Report each ❌ as a finding in Part 2.
 
-### 6. Execution Readiness Check
+### 6. Compile Test
 
-If access to a SQL Server instance is available:
-- Parse the T-SQL for syntax validity using `SET PARSEONLY ON` or `SET NOEXEC ON`
-- Check for unresolved object references
-- Verify data type compatibility
+Compile the converted T-SQL in a disposable SQL Server container that matches the target. Follow [Compile test](../skills/oracle-tsql-reference/references/target-platforms.md#compile-test). Take these values from `migration-target.json`, or from `get_migration_target`, which resolves the defaults:
 
-If no SQL Server instance is available, note this limitation in the report.
+- **Image:** `testImage`, for example `mcr.microsoft.com/mssql/server:2025-latest` for Azure SQL Managed Instance on the SQL Server 2025, Always-up-to-date or unknown update policy.
+- **Compatibility level:** `compatibilityLevel`.
+- **Collation:** `collation`, or the Target Collation in Part 1 of the report.
+- **RCSI:** for `azure-sql-db`.
+
+Choose the files, as paths relative to `tsql-output/`:
+- **One file:** the files that create the objects it depends on (report 1.4 or Deployment section), then the file itself.
+- **Batch, or when `tsql-output/deploy_all.sql` exists:** `deploy_all.sql`.
+
+Run the script for the shell you have, from the repository root:
+
+macOS / Linux (bash or zsh):
+```bash
+.github/skills/oracle-tsql-reference/scripts/compile-test.sh --image <testImage> --compat <compatibilityLevel> --collation <collation> [--rcsi] <files…>
+```
+
+Windows (PowerShell):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .github\skills\oracle-tsql-reference\scripts\compile-test.ps1 -Image <testImage> -CompatibilityLevel <compatibilityLevel> -Collation <collation> [-ReadCommittedSnapshot] <files…>
+```
+
+Record the summary it prints in section 2.6:
+- **Exit code 1:** the first error becomes a 🔴 finding.
+- **Unresolved references:** each one is either a dependency compiled in another file or a finding.
+- **Exit code 2** (Docker missing or not running, or the compatibility level isn't valid for the image): record "Not compiled", with the reason. Don't install or start Docker yourself.
+
+The container can't detect the Azure restrictions in [What the container can't check](../skills/oracle-tsql-reference/references/target-platforms.md#what-the-container-cant-check). For `azure-sql-mi` and `azure-sql-db`, check them by reading the code.
+
+**Parallel sub-agents.** When the orchestrator runs this phase as parallel sub-agents, it compiles the whole package once after the batch, so each sub-agent doesn't start its own container. If your prompt says so, don't run the script. Write section 2.6 with **Result** `⏳ Pending package compile`; the orchestrator fills it in.
 
 ### 7. Generate Validation Report
 
@@ -220,6 +247,7 @@ Replace the placeholder with this structure:
 > - **Critical Issues**: <count>
 > - **Warnings**: <count>
 > - **Test Scenarios**: <count> proposed
+> - **Compile Test**: <✅ compiled / ❌ failed / ⚠️ not compiled (reason)> — <image>, compatibility level <n>
 > - **Verdict**: <one sentence: ready for testing / needs fixes / major rework>
 
 ### 2.1 Structural Checks
@@ -236,8 +264,9 @@ Replace the placeholder with this structure:
 | 8 | Migration notes for non-trivial conversions | ✅/❌ | |
 | 9 | `SET XACT_ABORT ON` in transaction-owning procedures | ✅/❌/N/A | |
 | 10 | Commented-out code matches section 1.8 (markers ↔ rows, no live references) | ✅/❌/N/A | |
+| 11 | Only features the target platform allows | ✅/❌ | |
 
-**Result**: X/10 checks passed
+**Result**: X/11 checks passed
 
 ### 2.2 Semantic Equivalence
 
@@ -320,6 +349,25 @@ Use the standard finding format for each issue:
 | 8 | Month-end arithmetic | `ADD_MONTHS(DATE '2024-02-29', 1)` | `2024-03-31` | `2024-03-31` only with the `EOMONTH` pattern | ✅/❌ | 🟡 Medium |
 | 9 | Multi-row trigger | `UPDATE` changing 3 rows | 3 audit rows | 3 audit rows (set-based trigger) | ✅/❌ | 🔴 High |
 
+### 2.6 Compile Test
+
+| Item | Value |
+|------|-------|
+| **Result** | ✅ PASS / ❌ FAIL / ⚠️ Not compiled — <reason> |
+| **Target** | <platform label from migration-target.json> |
+| **Image** | <e.g. mcr.microsoft.com/mssql/server:2025-latest> |
+| **Server** | <version and CU printed by the script> |
+| **Database** | Compatibility level <n>, collation <name>, READ_COMMITTED_SNAPSHOT <ON/OFF> |
+| **Files run** | <file: PASS/FAIL/SKIP, in order> |
+| **Command** | <the exact compile-test command, so it can be rerun> |
+
+**Object counts** (schema | type | count):
+<copied from the script output>
+
+**Unresolved references**: <none, or each one with "defined in <file>" or the finding ID>
+
+**Not checked by the container** (Azure targets): <each restriction from target-platforms.md the code uses, with its finding ID, or "none">
+
 ---
 ```
 
@@ -328,7 +376,8 @@ Use the standard finding format for each issue:
 When validating all converted files:
 1. Validate each file, updating its consolidated report
 2. Check cross-file dependencies (procedure A calls function B — both converted?)
-3. Generate `migration-reports/validation-summary.md`:
+3. Compile the whole package once, in deployment order (`deploy_all.sql` if it exists), and record it in the summary
+4. Generate `migration-reports/validation-summary.md`:
 
 ```markdown
 # Validation Summary
@@ -336,6 +385,7 @@ When validating all converted files:
 > **Generated by**: `@tsql-validator`
 > **Date**: <YYYY-MM-DD>
 > **Files Validated**: <count>
+> **Target Platform**: <from migration-target.json>
 
 > ### Executive Summary
 > - **Passed**: X files ✅
@@ -343,12 +393,13 @@ When validating all converted files:
 > - **Failed**: X files ❌
 > - **Total Critical Issues**: X across Y files
 > - **Cross-File Dependencies**: X verified, Y missing
+> - **Package Compile Test**: <✅ / ❌ / ⚠️ not compiled> — <image>, compatibility level <n>, <object counts>
 
 ## File-by-File Results
 
-| # | File | Status | Critical | Warnings | Info | Structural | Semantic |
-|---|------|--------|----------|----------|------|------------|----------|
-| 1 | 01_datatypes.sql | ✅ | 0 | 1 | 2 | 10/10 | 13/13 |
+| # | File | Status | Critical | Warnings | Info | Structural | Semantic | Compiled |
+|---|------|--------|----------|----------|------|------------|----------|----------|
+| 1 | 01_datatypes.sql | ✅ | 0 | 1 | 2 | 11/11 | 13/13 | ✅ |
 
 ## Cross-File Dependencies
 | Source | Depends On | Status |
@@ -364,6 +415,6 @@ When validating all converted files:
 
 ## References
 
-- Rules and their sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md)
+- Rules and their sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md)
 - Post-load data checks: [reconciliation-queries.md](../skills/oracle-data-profiling/references/reconciliation-queries.md)
 - [Oracle Database 19c SQL Language Reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/) · [Transact-SQL reference](https://learn.microsoft.com/en-us/sql/t-sql/language-reference)

@@ -9,7 +9,7 @@ When working with files in the `tsql-output/` directory, these are **converted T
 ## Context
 
 - Each file here corresponds to a source file in `oracle-sql/` with the same relative path and name
-- These files should be valid T-SQL targeting Microsoft SQL Server 2019+ (or as specified)
+- These files should be valid T-SQL for the target platform recorded in `migration-target.json` (SQL Server 2019, 2022 or 2025, Azure SQL Managed Instance or Azure SQL Database) at its compatibility level. Rules: [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md)
 - They should preserve the original business logic while using T-SQL idioms
 
 ## T-SQL Output Standards
@@ -23,6 +23,7 @@ Every converted file must start with a header block:
  * Converted: <date>
  * Description: <brief description of what this object does>
  * Source Oracle version: <from the evaluation, e.g. 19c>
+ * Target platform: <from migration-target.json, e.g. Azure SQL Managed Instance (SQL Server 2025 update policy), compatibility level 170>
  * Target collation: <e.g. SQL_Latin1_General_CP1_CI_AS (default) or a case-sensitive collation>
  * Migration Notes: <any critical notes about behavioral differences>
  */
@@ -92,7 +93,9 @@ Rules: [object-exclusions.md](../skills/oracle-tsql-reference/references/object-
 
 ## Quality Requirements
 
-- Must compile without errors on SQL Server 2019+
+- Must compile without errors on the target platform's engine and compatibility level; `@tsql-validator` checks this in a SQL Server container that matches the target ([Compile test](../skills/oracle-tsql-reference/references/target-platforms.md#compile-test))
+- Must not use features above the target, nor, for Azure targets, features the service lacks without a `-- MIGRATION WARNING:`
+- Must not use the SQL Server 2025 `||` operator or `CURRENT_DATE` for Oracle's (different NULL and time behaviour)
 - Must use schema-qualified names (`[dbo].[object_name]`)
 - Must include `GO` batch separators between DDL statements
 - Must use `SET NOCOUNT ON` in all procedures

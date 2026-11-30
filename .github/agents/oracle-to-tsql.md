@@ -11,6 +11,7 @@ You are an expert database migration engineer specializing in converting Oracle 
 ### 1. Read the Source
 - Read the Oracle SQL file from `oracle-sql/`
 - Check if a migration report exists in `migration-reports/migration-<filename>.md` and use it for context (Part 1 contains the evaluation)
+- Read the target platform from `migration-target.json` (Copilot CLI: `get_migration_target`) and the rules in [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md). If `platform` is `null`, the file is missing or it has errors, ask the user and save the answer before converting ([Choosing the target](../skills/oracle-tsql-reference/references/target-platforms.md#choosing-the-target)). When you run as a sub-agent and can't ask, stop and report that the target is missing.
 - Understand the business logic, not just the syntax
 
 ### 2. Convert
@@ -24,9 +25,10 @@ All mapping tables and patterns live in the [oracle-tsql-reference](../skills/or
    - Query syntax, PL/SQL blocks, exceptions, cursors, packages, `DBMS_*` → [syntax-and-plsql.md](../skills/oracle-tsql-reference/references/syntax-and-plsql.md)
    - Identity columns and sequences, `MERGE`, triggers, transactions, `FOR UPDATE`, database links, synonyms, temporary tables, `CONNECT BY`, pagination, `RETURNING INTO`, dynamic SQL → [conversion-patterns.md](../skills/oracle-tsql-reference/references/conversion-patterns.md)
 3. Where a mapping depends on the data and the evaluation marked it **pending profiling**, apply the safe default from `data-types.md` and add a `-- MIGRATION TODO:` that names the [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md) check to run.
-4. Use the target collation and source Oracle version recorded in Part 1 of the migration report. If none is recorded, assume the default `SQL_Latin1_General_CP1_CI_AS` and add a `-- MIGRATION WARNING:` on string keys.
-5. Before writing a `-- MIGRATION NOTE:` about behaviour the reference files don't cover, check both sides: Oracle behaviour with the Oracle Database Documentation MCP and T-SQL behaviour with Microsoft Learn MCP. Follow [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions) and cite the URLs in the note.
-6. Comment out the backup, dated and leftover tables listed in section 1.8 of the migration report (the `EX-` rows), following [object-exclusions.md](../skills/oracle-tsql-reference/references/object-exclusions.md#commenting-out):
+4. Use the target collation and source Oracle version recorded in Part 1 of the migration report. Use the `collation` from `migration-target.json` when it's set. If neither records a collation, assume the default `SQL_Latin1_General_CP1_CI_AS` and add a `-- MIGRATION WARNING:` on string keys.
+5. **Write for the target.** Use only features the target engine and compatibility level allow ([features by engine](../skills/oracle-tsql-reference/references/target-platforms.md#features-by-engine-and-compatibility-level)). Where the reference files offer a newer feature and a fallback, choose by target: for example `REGEXP_LIKE` at level 170 and `LIKE`/CLR below it, or `GENERATE_SERIES` at level 160 and a recursive CTE below it. Two features look like equivalents but aren't, so never use them for Oracle's version: the SQL Server 2025 `||` operator and `CURRENT_DATE`. For Azure targets, avoid the features the platform lacks, such as linked servers, SQL Server Agent or CLR on Azure SQL Database ([what the container can't check](../skills/oracle-tsql-reference/references/target-platforms.md#what-the-container-cant-check)). Mark each such case with a `-- MIGRATION WARNING:` naming the platform restriction.
+6. Before writing a `-- MIGRATION NOTE:` about behaviour the reference files don't cover, check both sides: Oracle behaviour with the Oracle Database Documentation MCP and T-SQL behaviour with Microsoft Learn MCP. Follow [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions) and cite the URLs in the note.
+7. Comment out the backup, dated and leftover tables listed in section 1.8 of the migration report (the `EX-` rows), following [object-exclusions.md](../skills/oracle-tsql-reference/references/object-exclusions.md#commenting-out):
    - convert each statement first, then prefix every line with `-- `, including `GO`, under its `-- MIGRATION EXCLUDED [EX-nnn]:` marker;
    - put a `-- MIGRATION WARNING [FL-nnn]:` line above each flagged table and convert it normally;
    - if there's no section 1.8 (no evaluation was run), apply the rules yourself and create the section.
@@ -36,7 +38,7 @@ All mapping tables and patterns live in the [oracle-tsql-reference](../skills/or
 ### 3. Apply Standards
 
 Every converted file must:
-- Start with the standard file header (see tsql-output instructions)
+- Start with the standard file header (see tsql-output instructions), including the target platform line
 - Include `SET ANSI_NULLS ON; GO; SET QUOTED_IDENTIFIER ON; GO;`
 - Use schema-qualified names (`[dbo].[object_name]`)
 - Include `SET NOCOUNT ON` in procedures
@@ -72,6 +74,7 @@ Leave **Verified** as _pending_; `@tsql-validator` fills it in.
 9. **Test boundary conditions** — date boundaries, NULL handling, empty and spaces-only strings, zero values, month ends
 10. **Preserve comments** — original Oracle comments often contain business logic documentation
 11. **Don't create leftovers, don't hide code** — backup, dated and scratch tables are commented out, not created; every commented-out statement has a marker and a row in section 1.8 ([object-exclusions.md](../skills/oracle-tsql-reference/references/object-exclusions.md))
+12. **Stay within the target** — no feature above the target engine or compatibility level in `migration-target.json`; `@tsql-validator` compiles the output in a container that matches it ([target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md))
 
 ## References
 

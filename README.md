@@ -13,13 +13,48 @@ A GitHub Copilot-powered toolkit for migrating Oracle SQL/PL/SQL code to Microso
    cp samples/*.sql oracle-sql/
    ```
    This works in bash, zsh and PowerShell. In Windows `cmd.exe`, use `copy samples\*.sql oracle-sql\`.
-2. **Run the full pipeline**: `@migration-orchestrator migrate all`
-3. **Check status**: `@migration-orchestrator status`
-4. **Review results** in `tsql-output/` and `migration-reports/`
+2. **Start Docker Desktop** (recommended), so the validator can compile the output in a SQL Server container that matches your target ([Target Platform](#target-platform)).
+3. **Run the full pipeline** and name the target: `@migration-orchestrator migrate all to Azure SQL Managed Instance`. If you don't name one, the orchestrator asks, and for a managed instance it also asks for the update policy. The answer is saved in `migration-target.json`.
+4. **Check status**: `@migration-orchestrator status`
+5. **Review results** in `tsql-output/` and `migration-reports/`
 
 > See [samples/README.md](samples/README.md) for detailed testing instructions.
 
 > For a complete project, from exporting the Oracle objects to deploying on Azure SQL Managed Instance (Windows and macOS), follow [MIGRATION-RUNBOOK.md](MIGRATION-RUNBOOK.md) for any Oracle database or schema.
+
+## Target Platform
+
+Each project targets one platform, recorded in [`migration-target.json`](migration-target.json). The agents use only the SQL Server features that target allows. The validator compiles the output in a disposable SQL Server container running the matching image, at the target's compatibility level and collation. The file ships with `"platform": null`, so the agents ask before they start; commit it once it's set.
+
+| `platform` | Example prompt | Container used for the compile test | Compatibility level |
+|---|---|---|---|
+| `sql-server-2019` / `sql-server-2022` / `sql-server-2025` | `migrate all to SQL Server 2022` | `mcr.microsoft.com/mssql/server:2019-latest` / `2022-latest` / `2025-latest` | 150 / 160 / 170 |
+| `azure-sql-mi`, update policy `SQLServer2022` | `migrate all to Azure SQL Managed Instance (SQL Server 2022 update policy)` | `2022-latest` | 160 |
+| `azure-sql-mi`, update policy `SQLServer2025`, `AlwaysUpToDate` or unknown | `migrate all to Azure SQL Managed Instance` | **`2025-latest`** | 170 |
+| `azure-sql-db` | `migrate all to Azure SQL Database` | `2025-latest`, with `READ_COMMITTED_SNAPSHOT ON` | 170 |
+
+A managed instance's update policy decides which SQL Server release its features match. Check it with `az sql mi show -g <resource-group> -n <instance> --query databaseFormat -o tsv`; the command is the same in bash, zsh and PowerShell. Full rules, the feature table and the Azure restrictions a container can't catch: [target-platforms.md](.github/skills/oracle-tsql-reference/references/target-platforms.md).
+
+### Compile test requirements
+
+- **Docker Desktop**, running and set to Linux containers. On Windows, use the WSL 2 backend. On Apple silicon, turn on *Use Rosetta for x86_64/amd64 emulation*. SQL Server images are amd64-only and Microsoft doesn't support emulation, but it's fine for compiling.
+- No `sqlcmd` is needed on your machine: the scripts run it inside the container, and the container publishes no ports.
+
+To compile by hand, run one of these from the repository root.
+
+macOS / Linux:
+
+```bash
+.github/skills/oracle-tsql-reference/scripts/compile-test.sh --image mcr.microsoft.com/mssql/server:2025-latest --compat 170 deploy_all.sql
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .github\skills\oracle-tsql-reference\scripts\compile-test.ps1 -Image mcr.microsoft.com/mssql/server:2025-latest -CompatibilityLevel 170 deploy_all.sql
+```
+
+Without Docker the pipeline still runs, and Part 2 of each report says "Not compiled".
 
 ## Documentation MCP Servers
 
@@ -140,10 +175,12 @@ oracle-sql/              ← Drop Oracle SQL files here (source, read-only)
 tsql-output/             ← Converted T-SQL output (auto-generated)
 migration-reports/       ← Evaluation, validation & performance reports
 migration-exclusions.json ← Project decisions on backup, dated and leftover tables
+migration-target.json    ← Target platform (SQL Server version, Azure SQL MI update policy or Azure SQL Database)
 .github/
   ├── copilot-instructions.md          ← Always-on project rules and critical semantic rules
   ├── skills/
-  │   ├── oracle-tsql-reference/       ← On-demand mapping tables, patterns, exclusion rules and sources
+  │   ├── oracle-tsql-reference/       ← On-demand mapping tables, patterns, exclusion rules, target platforms and sources
+  │   │   └── scripts/                 ← compile-test.sh (macOS/Linux) and compile-test.ps1 (Windows)
   │   └── oracle-data-profiling/       ← Oracle profiling and post-load reconciliation queries
   ├── instructions/
   │   ├── oracle-sql.instructions.md   ← Context for Oracle files
@@ -157,9 +194,10 @@ migration-exclusions.json ← Project decisions on backup, dated and leftover ta
   │   └── migration-orchestrator.md    ← @migration-orchestrator agent
   └── extensions/
       └── oracle-migration/
-          ├── extension.mjs            ← Custom tools (scan, status, batch, state, exclusions)
+          ├── extension.mjs            ← Custom tools (scan, status, batch, state, exclusions, target)
           ├── exclusions.mjs           ← Backup / dated / leftover table detection
-          └── exclusions.test.mjs      ← Tests: node --test .github/extensions/oracle-migration/exclusions.test.mjs
+          ├── target.mjs               ← Reads and validates migration-target.json
+          └── *.test.mjs               ← Tests: node --test ".github/extensions/oracle-migration/*.test.mjs"
 ```
 
 ## Backup, Dated and Leftover Tables
@@ -194,7 +232,7 @@ flowchart LR
 |-------|---------|---------------|
 | `@oracle-evaluator` | Assess migration complexity and risks | `@oracle-evaluator evaluate oracle-sql/pkg_orders.sql` |
 | `@oracle-to-tsql` | Convert Oracle SQL → T-SQL | `@oracle-to-tsql convert oracle-sql/pkg_orders.sql` |
-| `@tsql-validator` | Validate converted T-SQL correctness | `@tsql-validator validate tsql-output/pkg_orders.sql` |
+| `@tsql-validator` | Validate converted T-SQL correctness and compile it in a container matching the target | `@tsql-validator validate tsql-output/pkg_orders.sql` |
 | `@performance-analyzer` | Performance analysis and optimization | `@performance-analyzer analyze tsql-output/pkg_orders.sql` |
 | `@migration-orchestrator` | Batch orchestration with parallel sub-agents | `@migration-orchestrator migrate all` |
 
@@ -205,15 +243,17 @@ flowchart LR
 |------|-------------|
 | `scan_oracle_files` | Discovers Oracle SQL files, returns structured JSON with metadata and excluded/flagged table counts |
 | `get_object_exclusions` | Backup, dated and leftover tables to comment out (`EX-` rows) and look-alikes kept for a decision (`FL-` rows) |
+| `get_migration_target` | Target platform from `migration-target.json`, with the resolved engine, compatibility level and compile-test image |
+| `set_migration_target` | Saves the user's chosen target platform (and Azure SQL MI update policy) to `migration-target.json` |
 | `migration_status` | Per-file status across all phases (pending/in_progress/done/failed) |
 | `list_migration_reports` | Lists all generated reports with type classification |
 | `generate_consolidated_report` | Merges all per-phase reports into a single consolidated report per file |
-| `init_migration_project` | Creates project directories and initializes state |
+| `init_migration_project` | Creates project directories, initializes state, and creates `migration-target.json` if missing |
 
 ### Batch Orchestration
 | Tool | Description |
 |------|-------------|
-| `generate_batch_plan` | Generates dispatch plan with sub-agent prompts per file+phase |
+| `generate_batch_plan` | Generates dispatch plan with sub-agent prompts per file+phase, including the target platform; refuses until the target is set |
 | `claim_work_item` | Locks a file+phase as in_progress before dispatching |
 | `complete_work_item` | Marks file+phase as done after sub-agent succeeds |
 | `fail_work_item` | Records failure with error message for retry |
@@ -235,12 +275,14 @@ flowchart LR
 ```
 @migration-orchestrator evaluate all
 @migration-orchestrator convert all
-@migration-orchestrator migrate all    ← full 4-phase pipeline
+@migration-orchestrator migrate all to SQL Server 2025    ← full 4-phase pipeline
+@migration-orchestrator set target                        ← choose or change the target platform
+@migration-orchestrator compile                           ← compile the package in a container matching the target
 @migration-orchestrator status
 @migration-orchestrator retry failed
 ```
 
-The orchestrator dispatches one sub-agent per file (up to 5 in parallel), tracks state via the extension, and aggregates results.
+The orchestrator dispatches one sub-agent per file (up to 5 in parallel), tracks state via the extension, and aggregates results. After parallel validation it compiles the whole package once, instead of starting one container per sub-agent.
 
 ```mermaid
 flowchart TB

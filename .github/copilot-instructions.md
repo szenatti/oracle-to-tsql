@@ -4,7 +4,7 @@
 
 This project migrates Oracle SQL (PL/SQL) code to Microsoft SQL Server T-SQL. Oracle SQL files are placed in `oracle-sql/` and processed through a 4-phase pipeline: **evaluate → convert → validate → optimize**.
 
-**Target Platform**: Microsoft SQL Server 2019+ (compatible with Azure SQL Database where noted)
+**Target Platform**: chosen per project in `migration-target.json`: SQL Server 2019, 2022 or 2025, Azure SQL Managed Instance (by update policy) or Azure SQL Database. The minimum is SQL Server 2019 (compatibility level 150). **If `platform` is `null` or the file is missing, ask the user before evaluating, converting, validating or analyzing.** For Azure SQL Managed Instance, also ask for the update policy; when it's unknown, target and test SQL Server 2025. The validator compiles the output in a disposable SQL Server container that matches the target (`compile-test.sh` on macOS/Linux, `compile-test.ps1` on Windows). Rules: [target-platforms.md](skills/oracle-tsql-reference/references/target-platforms.md).
 
 ## Directory Structure
 
@@ -15,6 +15,7 @@ migration-reports/   → Consolidated migration reports (one per source file)
 samples/             → Sample Oracle files for testing the pipeline
 .github/skills/      → Conversion references loaded on demand (see below)
 migration-exclusions.json → Project decisions on backup, dated and leftover tables (committed)
+migration-target.json → Target platform, compatibility level and compile-test image (committed; platform null = ask)
 ```
 
 ## Custom Agents
@@ -30,10 +31,11 @@ migration-exclusions.json → Project decisions on backup, dated and leftover ta
 ## Workflow
 
 1. **Drop** Oracle SQL files into `oracle-sql/`
-2. **Evaluate** with `@oracle-evaluator` to assess complexity and identify issues
-3. **Convert** with `@oracle-to-tsql` to generate T-SQL equivalents
-4. **Validate** with `@tsql-validator` to verify correctness
-5. **Optimize** with `@performance-analyzer` to ensure performance
+2. **Choose the target** platform in `migration-target.json` (the agents ask if it isn't set)
+3. **Evaluate** with `@oracle-evaluator` to assess complexity and identify issues
+4. **Convert** with `@oracle-to-tsql` to generate T-SQL equivalents
+5. **Validate** with `@tsql-validator` to verify correctness and compile in a container matching the target
+6. **Optimize** with `@performance-analyzer` to ensure performance
 
 For batch operations: `@migration-orchestrator migrate all`
 
@@ -45,7 +47,7 @@ The detailed mapping tables and patterns live in skills, so they load only when 
 
 | Skill | Contents | Read when |
 |-------|----------|-----------|
-| [oracle-tsql-reference](skills/oracle-tsql-reference/SKILL.md) | [Semantic differences](skills/oracle-tsql-reference/references/semantic-differences.md), [data types](skills/oracle-tsql-reference/references/data-types.md), [functions](skills/oracle-tsql-reference/references/functions.md), [syntax and PL/SQL](skills/oracle-tsql-reference/references/syntax-and-plsql.md), [conversion patterns](skills/oracle-tsql-reference/references/conversion-patterns.md), [object exclusions](skills/oracle-tsql-reference/references/object-exclusions.md), [sources](skills/oracle-tsql-reference/references/sources.md) | Evaluating, converting, validating or optimizing any file |
+| [oracle-tsql-reference](skills/oracle-tsql-reference/SKILL.md) | [Semantic differences](skills/oracle-tsql-reference/references/semantic-differences.md), [data types](skills/oracle-tsql-reference/references/data-types.md), [functions](skills/oracle-tsql-reference/references/functions.md), [syntax and PL/SQL](skills/oracle-tsql-reference/references/syntax-and-plsql.md), [conversion patterns](skills/oracle-tsql-reference/references/conversion-patterns.md), [object exclusions](skills/oracle-tsql-reference/references/object-exclusions.md), [target platforms](skills/oracle-tsql-reference/references/target-platforms.md), [sources](skills/oracle-tsql-reference/references/sources.md) | Evaluating, converting, validating or optimizing any file |
 | [oracle-data-profiling](skills/oracle-data-profiling/SKILL.md) | Oracle profiling queries that settle data-dependent mappings; paired Oracle/T-SQL reconciliation queries | A mapping depends on the data, or data has been loaded |
 
 ### Verifying assumptions
@@ -68,7 +70,7 @@ These cause **silent behavioural changes**: the code runs without errors but ret
 8. **`DATE` includes time** (🟡). Default to `DATETIME2(0)`. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#8-oracle-date-includes-time)
 9. **Date arithmetic** (🟡). `d2 - d1` → `DATEDIFF_BIG(SECOND, d1, d2) / 86400.0`, because `DATEDIFF(DAY, …)` counts midnights. `DATEADD` truncates fractional days such as `+ 1/24`. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#9-date-arithmetic-and-fractional-days) · [DATEDIFF](https://learn.microsoft.com/en-us/sql/t-sql/functions/datediff-transact-sql) · [DATEADD](https://learn.microsoft.com/en-us/sql/t-sql/functions/dateadd-transact-sql)
 10. **`GREATEST` / `LEAST`** (🟡). Oracle returns NULL if any argument is NULL; SQL Server ignores NULL arguments. Add a NULL guard. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#10-greatest--least-with-null) · [SQL Server GREATEST](https://learn.microsoft.com/en-us/sql/t-sql/functions/logical-functions-greatest-transact-sql)
-11. **Concatenation** (🟡). Use `CONCAT()`, not `+`, which propagates NULL. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#11-string-concatenation-with-null)
+11. **Concatenation** (🟡). Use `CONCAT()`, not `+` or the SQL Server 2025 `||` operator: both propagate NULL. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#11-string-concatenation-with-null)
 12. **NULL sort order** (🟡). Oracle sorts NULLs last for ascending order; SQL Server sorts them first. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#12-null-sort-order)
 13. **Integer division** (🟡). SQL Server `5 / 2 = 2`; cast to `DECIMAL`. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#13-integer-division)
 14. **Division by zero** (🟡). SQL Server raises error 8134 for integer, decimal and float alike — it never returns NULL by default. Oracle `BINARY_DOUBLE` returns infinity instead. [Details](skills/oracle-tsql-reference/references/semantic-differences.md#14-division-by-zero) · [SET ANSI_WARNINGS](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-warnings-transact-sql)
@@ -82,7 +84,7 @@ These cause **silent behavioural changes**: the code runs without errors but ret
 ## Coding Standards
 
 ### General
-- Target **SQL Server 2019+** unless otherwise specified
+- Target the platform in `migration-target.json`; use only features its engine and compatibility level allow ([target-platforms.md](skills/oracle-tsql-reference/references/target-platforms.md#features-by-engine-and-compatibility-level))
 - Use `NVARCHAR` over `VARCHAR` for Unicode support unless confirmed ASCII-only
 - Use schema-qualified object names: `[dbo].[TableName]`
 - Include `GO` batch separators between DDL statements
@@ -125,9 +127,11 @@ These cause **silent behavioural changes**: the code runs without errors but ret
 - ❌ `NOLOCK` hints as a blanket fix — use RCSI instead
 - ❌ `NULLIF(x, N'')`, `x = N''`, `x <> N''` or `LEN(x) = 0` to emulate Oracle's empty-string rule — use `DATALENGTH`
 - ❌ `DECIMAL(18,0)` for a bare Oracle `NUMBER` — profile it first
+- ❌ Features above the target engine or compatibility level in `migration-target.json` — use the fallback in the reference files
+- ❌ SQL Server 2025 `||` or `CURRENT_DATE` in place of Oracle's — use `CONCAT()` and `SYSDATETIME()` / `GETDATE()`
 
 ---
 
 ## Sources
 
-Rules cite the Oracle Database 19c documentation and Microsoft Learn. The full list, with provenance and licensing notes, is in [sources.md](skills/oracle-tsql-reference/references/sources.md). Microsoft's tool for this migration direction is [SSMA for Oracle](https://learn.microsoft.com/en-us/sql/ssma/oracle/sql-server-migration-assistant-for-oracle-oracletosql).
+Rules cite the Oracle Database 19c documentation and Microsoft Learn. The full list, with provenance and licensing notes, is in [sources.md](skills/oracle-tsql-reference/references/sources.md). Target platforms and the Managed Instance update policy: [Update policy](https://learn.microsoft.com/azure/azure-sql/managed-instance/update-policy) · [Compatibility level](https://learn.microsoft.com/sql/t-sql/statements/alter-database-transact-sql-compatibility-level). Microsoft's tool for this migration direction is [SSMA for Oracle](https://learn.microsoft.com/en-us/sql/ssma/oracle/sql-server-migration-assistant-for-oracle-oracletosql).

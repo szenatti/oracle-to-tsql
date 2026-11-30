@@ -3,6 +3,9 @@ import { readdir, stat, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join, relative, basename, extname, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import { analyzeSources, loadOverrides, OVERRIDES_FILE } from "./exclusions.mjs";
+import {
+    loadTarget, saveTarget, targetSummary, targetPromptSection, TARGET_FILE, TEMPLATE as TARGET_TEMPLATE, PLATFORMS, MI_POLICIES,
+} from "./target.mjs";
 
 const CWD = process.cwd();
 const ORACLE_DIR = join(CWD, "oracle-sql");
@@ -172,8 +175,9 @@ const session = await joinSession({
                 const oracleFiles = await collectSqlFiles(ORACLE_DIR);
                 const tsqlFiles = await collectSqlFiles(TSQL_DIR);
                 if (oracleFiles.length > 0 || tsqlFiles.length > 0) {
+                    const target = targetSummary(await loadTarget(CWD));
                     return {
-                        additionalContext: `Project status: ${oracleFiles.length} Oracle SQL source file(s), ${tsqlFiles.length} T-SQL output file(s). Use migration_status for detailed per-file state.`,
+                        additionalContext: `Project status: ${oracleFiles.length} Oracle SQL source file(s), ${tsqlFiles.length} T-SQL output file(s). Target platform: ${target}. Use migration_status for detailed per-file state.`,
                     };
                 }
             }
@@ -199,8 +203,10 @@ const session = await joinSession({
                     ensureItem(state, f.relPath).exclusions = exclusionCounts(exclusions.files[f.relPath]);
                 }
                 await saveState(state);
+                const target = await loadTarget(CWD);
 
                 return JSON.stringify({
+                    target: { summary: targetSummary(target), errors: target.errors, warnings: target.warnings },
                     count: files.length,
                     totalLines: files.reduce((s, f) => s + f.lines, 0),
                     totalSizeKB: +(files.reduce((s, f) => s + f.size, 0) / 1024).toFixed(1),
@@ -247,6 +253,35 @@ const session = await joinSession({
             },
         },
 
+        // ── Target platform ──
+        {
+            name: "get_migration_target",
+            description:
+                `Returns the target platform from ${TARGET_FILE}: platform, Azure SQL Managed Instance update policy, engine, compatibility level, collation and the SQL Server container image for the compile test. "set": false means the user hasn't chosen a target yet — ask them, then call set_migration_target. Rules: .github/skills/oracle-tsql-reference/references/target-platforms.md.`,
+            parameters: { type: "object", properties: {} },
+            handler: async () => JSON.stringify({ summary: targetSummary(await loadTarget(CWD)), ...(await loadTarget(CWD)) }, null, 2),
+        },
+        {
+            name: "set_migration_target",
+            description:
+                `Writes the user's chosen target platform to ${TARGET_FILE} and returns the resolved settings. Only call this with values the user gave or confirmed. For azure-sql-mi, pass the update policy the user gave (az sql mi show --query databaseFormat), or "unknown" — unknown is tested as SQL Server 2025.`,
+            parameters: {
+                type: "object",
+                properties: {
+                    platform: { type: "string", enum: Object.keys(PLATFORMS), description: "Target platform." },
+                    miUpdatePolicy: { type: "string", enum: Object.keys(MI_POLICIES), description: "azure-sql-mi only: the instance's update policy (databaseFormat)." },
+                    compatibilityLevel: { type: "integer", description: "Optional. Database compatibility level; defaults to the highest the engine supports." },
+                    collation: { type: "string", description: "Optional. Database collation, if already decided." },
+                    testImage: { type: "string", description: "Optional. Container image for the compile test, to pin a cumulative update tag." },
+                },
+                required: ["platform"],
+            },
+            handler: async (args) => {
+                const result = await saveTarget(CWD, args);
+                return JSON.stringify({ saved: result.set && !result.errors.length, summary: targetSummary(result), ...result }, null, 2);
+            },
+        },
+
         // ── Status ──
         {
             name: "migration_status",
@@ -273,7 +308,7 @@ const session = await joinSession({
                     return { relPath, ...item };
                 });
 
-                return JSON.stringify({ summary, files: items });
+                return JSON.stringify({ target: targetSummary(await loadTarget(CWD)), summary, files: items });
             },
         },
 
@@ -300,8 +335,17 @@ const session = await joinSession({
                     return JSON.stringify({ error: "No files tracked. Run scan_oracle_files first." });
                 }
 
+                // Sub-agents can't ask the user, so the target must be settled before dispatch
+                const target = await loadTarget(CWD);
+                if (target.errors.length || !target.set) {
+                    return JSON.stringify({
+                        error: `Migration target ${targetSummary(target)}`,
+                        hint: "Ask the user for the target platform (and, for Azure SQL Managed Instance, the update policy), then call set_migration_target and generate the plan again.",
+                    });
+                }
+
                 const phases = args.phase === "full" ? PHASES : [args.phase];
-                const plan = { phase: args.phase, batches: [] };
+                const plan = { phase: args.phase, target: target.target, targetWarnings: target.warnings, batches: [] };
                 const sourceFiles = (await collectSqlFiles(ORACLE_DIR)).filter((f) => keys.includes(f.relPath));
                 const exclusions = await detectExclusions(sourceFiles);
                 if (exclusions.overrides.errors.length) plan.overrideErrors = exclusions.overrides.errors;
@@ -360,6 +404,10 @@ const session = await joinSession({
                             `\`${out}\``,
                             ...(phase === "convert"
                                 ? [``, `Create the parent folders of the output path first if they don't exist.`]
+                                : []),
+                            ...targetPromptSection(target),
+                            ...(phase === "validate"
+                                ? [``, `Don't run the compile test: the orchestrator compiles the whole package once after this batch. Write section 2.6 with Result \`⏳ Pending package compile\`.`]
                                 : []),
                             ...(phase === "analyze" ? [] : exclusionPromptSection(phase, exclusions.files[relPath])),
                         ].join("\n");
@@ -581,7 +629,7 @@ const session = await joinSession({
         // ── Init ──
         {
             name: "init_migration_project",
-            description: "Creates oracle-sql/, tsql-output/, migration-reports/ directories and initializes empty migration state.",
+            description: "Creates oracle-sql/, tsql-output/, migration-reports/ directories, initializes empty migration state, and creates migration-target.json (target not set) if it's missing.",
             parameters: { type: "object", properties: {} },
             handler: async () => {
                 const dirs = [ORACLE_DIR, TSQL_DIR, REPORTS_DIR];
@@ -593,10 +641,15 @@ const session = await joinSession({
                     }
                 }
                 if (!existsSync(STATE_FILE)) await saveState({});
+                const targetPath = join(CWD, TARGET_FILE);
+                if (!existsSync(targetPath)) {
+                    await writeFile(targetPath, JSON.stringify(TARGET_TEMPLATE, null, 2) + "\n");
+                    created.push(TARGET_FILE);
+                }
                 return JSON.stringify({
                     created,
                     message: created.length > 0
-                        ? `Created: ${created.join(", ")}. Drop Oracle SQL files into oracle-sql/ to begin.`
+                        ? `Created: ${created.join(", ")}. Drop Oracle SQL files into oracle-sql/ and set the target platform to begin.`
                         : "Project structure already exists.",
                 });
             },

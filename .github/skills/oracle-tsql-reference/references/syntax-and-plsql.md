@@ -177,6 +177,6 @@ Always add a `-- MIGRATION WARNING:` — this needs architectural review.
 | `DBMS_RANDOM` | `NEWID()`, `RAND()`, `CRYPT_GEN_RANDOM()` |
 | `DBMS_APPLICATION_INFO` | `sp_set_session_context` (2016+) |
 | `UTL_FILE` | SSIS, CLR, or `xp_cmdshell` + `OPENROWSET` |
-| `UTL_HTTP` | CLR, SSIS, the application layer, `sp_OACreate` (OLE Automation, disabled by default), or [`sp_invoke_external_rest_endpoint`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-invoke-external-rest-endpoint-transact-sql) in Azure SQL |
+| `UTL_HTTP` | CLR, SSIS, the application layer, `sp_OACreate` (OLE Automation, disabled by default), or [`sp_invoke_external_rest_endpoint`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-invoke-external-rest-endpoint-transact-sql) on SQL Server 2025, Azure SQL Database and Azure SQL Managed Instance ([target-platforms.md](./target-platforms.md#features-by-engine-and-compatibility-level)) |
 | `UTL_MAIL` | Database Mail (`sp_send_dbmail`) |
 | `RAISE_APPLICATION_ERROR(-20001, msg)` | `THROW 50001, msg, 1;` |

@@ -1,6 +1,6 @@
 ---
 name: oracle-tsql-reference
-description: Oracle SQL and PL/SQL to SQL Server T-SQL conversion reference. Data type, function and syntax mappings, PL/SQL constructs, conversion patterns (identity columns, sequences, MERGE, triggers, transactions, locking, database links, synonyms, temporary tables) and silent semantic differences (empty strings, trailing spaces, collation, UNIQUE and NULL, numeric and timestamp precision, conversion errors, date arithmetic). Use when evaluating, converting, validating or optimizing Oracle code migrated to SQL Server 2019+ or Azure SQL.
+description: Oracle SQL and PL/SQL to SQL Server T-SQL conversion reference. Data type, function and syntax mappings, PL/SQL constructs, conversion patterns (identity columns, sequences, MERGE, triggers, transactions, locking, database links, synonyms, temporary tables) and silent semantic differences (empty strings, trailing spaces, collation, UNIQUE and NULL, numeric and timestamp precision, conversion errors, date arithmetic). Use when evaluating, converting, validating or optimizing Oracle code migrated to SQL Server 2019, 2022 or 2025, Azure SQL Managed Instance or Azure SQL Database, or when compiling the output in a SQL Server container that matches the target.
 ---
 
 # Oracle → T-SQL Conversion Reference
@@ -10,7 +10,8 @@ Detailed conversion rules used by `@oracle-evaluator`, `@oracle-to-tsql`, `@tsql
 ## How to use
 
 1. **Always read [semantic-differences.md](./references/semantic-differences.md) first.** It lists behaviour changes that compile cleanly but return different results.
-2. Read only the reference files for constructs present in the source:
+2. **Read [target-platforms.md](./references/target-platforms.md) and `migration-target.json`.** The target decides which SQL Server features you may use and how the output is compiled. If `platform` is `null` or the file is missing, ask the user before converting ([Choosing the target](./references/target-platforms.md#choosing-the-target)).
+3. Read only the reference files for constructs present in the source:
 
 | Construct in the Oracle source | Read |
 |---|---|
@@ -19,10 +20,11 @@ Detailed conversion rules used by `@oracle-evaluator`, `@oracle-to-tsql`, `@tsql
 | Query syntax (`DUAL`, `ROWNUM`, `FETCH FIRST`, `CONNECT BY`, `(+)`), PL/SQL blocks, exceptions, cursors, packages, `DBMS_*` packages | [syntax-and-plsql.md](./references/syntax-and-plsql.md) |
 | Identity columns and sequences, `MERGE`, triggers, transactions and error handling, `FOR UPDATE` locking, schemas, database links, synonyms, temporary tables, hierarchical queries, pagination, `RETURNING INTO`, dynamic SQL | [conversion-patterns.md](./references/conversion-patterns.md) |
 | Any `CREATE TABLE`: backup, dated, scratch or Oracle system tables to comment out; recording any commented-out code | [object-exclusions.md](./references/object-exclusions.md) |
+| Features that depend on the SQL Server version, compatibility level or Azure SQL service; regular expressions; compiling the output in a container | [target-platforms.md](./references/target-platforms.md) |
 
-3. When a conversion changes behaviour, say so in a `-- MIGRATION NOTE:` or `-- MIGRATION WARNING:` comment, naming the rule you applied.
-4. If no rule covers a construct, check the official documentation rather than guessing. Follow [Verifying assumptions](#verifying-assumptions).
-5. If column-level facts decide the mapping (fractional values in `NUMBER`, time parts in `DATE`, case-only duplicates), use the [oracle-data-profiling](../oracle-data-profiling/SKILL.md) skill to generate the Oracle queries that settle it.
+4. When a conversion changes behaviour, say so in a `-- MIGRATION NOTE:` or `-- MIGRATION WARNING:` comment, naming the rule you applied.
+5. If no rule covers a construct, check the official documentation rather than guessing. Follow [Verifying assumptions](#verifying-assumptions).
+6. If column-level facts decide the mapping (fractional values in `NUMBER`, time parts in `DATE`, case-only duplicates), use the [oracle-data-profiling](../oracle-data-profiling/SKILL.md) skill to generate the Oracle queries that settle it.
 
 ## Verifying assumptions
 
@@ -35,7 +37,7 @@ Two documentation MCP servers let agents check a behaviour against official docs
 
 1. **The reference files come first.** Look a behaviour up only when:
    - no rule here covers it;
-   - it depends on the SQL Server version, compatibility level or Azure SQL, or on the source Oracle version;
+   - it depends on the SQL Server version, compatibility level or Azure SQL service (start with [target-platforms.md](./references/target-platforms.md)), or on the source Oracle version;
    - it would be raised as a 🔴 finding.
 2. **Check the side you're assuming about.** Use Learn for T-SQL behaviour and the Oracle server for Oracle behaviour. A semantic difference needs both.
    - The Oracle server matches keywords, not meaning. Search with Oracle's own terms and names (`DECODE`, `nonpadded comparison semantics VARCHAR2`, `character value with a length of zero`), not questions.
@@ -47,6 +49,6 @@ Two documentation MCP servers let agents check a behaviour against official docs
 
 ## Conventions
 
-- Target is SQL Server 2019+; rules that need SQL Server 2022+ say so.
+- The target platform is set per project in `migration-target.json`; the minimum is SQL Server 2019 (compatibility level 150). Rules that need a newer engine or compatibility level say so; apply them only when the target allows ([target-platforms.md](./references/target-platforms.md#features-by-engine-and-compatibility-level)).
 - Each rule that was added or corrected cites its sources inline (**Refs**). The full list and provenance are in [sources.md](./references/sources.md).
-- "Verified" means the SQL Server behaviour was reproduced on SQL Server 2022 (`SQL_Latin1_General_CP1_CI_AS`). Oracle behaviour is cited from the Oracle Database 19c documentation.
+- "Verified" means the SQL Server behaviour was reproduced on SQL Server 2022 (`SQL_Latin1_General_CP1_CI_AS`), unless the rule names another version; the SQL Server 2025 features and regular expression rules in [target-platforms.md](./references/target-platforms.md) were verified on SQL Server 2025. Oracle behaviour is cited from the Oracle Database 19c documentation.

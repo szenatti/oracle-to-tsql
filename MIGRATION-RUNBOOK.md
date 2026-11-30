@@ -20,12 +20,14 @@ Replace these values throughout, and keep a note of them; every step reuses them
 | `<collation>` | Database collation chosen in the report ([6.1](#61-read-the-report)) | `Latin1_General_100_BIN2` |
 | `<time-zone-id>` | Windows time zone ID of the business time zone ([7.3.1](#731-time-zone)) | `AUS Eastern Standard Time`, `GMT Standard Time`, `Eastern Standard Time` |
 | `<mi-name>.<dns-zone>` | Host name of the managed instance | |
+| `<resource-group>`, `<mi-name>` | Resource group and name of the managed instance | |
+| `<mi-update-policy>` | Update policy of the managed instance: `SQLServer2022`, `SQLServer2025` or `AlwaysUpToDate` ([4.6](#46-record-the-target-platform)). It decides which SQL Server release the converted code and the compile test target | `SQLServer2025` |
 
 The commands use the project folder `~/work/oracle-migration` (macOS) or `C:\work\oracle-migration` (Windows). Use one folder per migration project; rename it if you like, for example `hr-migration`.
 
 **Several schemas.** Export each schema into its own subfolder of `oracle-sql/`, list every schema and its target schema in the prompt, and run the schema-specific queries and checks once per schema.
 
-**Testing.** The commands were tested on macOS with zsh and PowerShell 7.5, the Go-based `sqlcmd` 1.11.0, and SQL Server 2022 in a Linux container. They haven't yet been run on Windows, with the ODBC-based `sqlcmd`, or against a managed instance. The Oracle queries couldn't be run, because no Oracle database was available.
+**Testing.** The commands were tested on macOS with zsh and PowerShell 7.5, the Go-based `sqlcmd` 1.11.0, and SQL Server 2022 in a Linux container. The compile-test scripts ([5.2](#52-option-a-copilot-cli-recommended)) were run against the SQL Server 2019, 2022 and 2025 container images on macOS (Apple silicon) with zsh and PowerShell 7.5. None of it has yet been run on Windows, with the ODBC-based `sqlcmd`, or against a managed instance. The Oracle queries couldn't be run, because no Oracle database was available.
 
 ## Contents
 
@@ -45,7 +47,7 @@ The commands use the project folder `~/work/oracle-migration` (macOS) or `C:\wor
 ```mermaid
 flowchart TD
     P["1. Prerequisites<br/>tools, MCP servers, access"] --> C["2. Clone the toolkit"]
-    C --> E["3. Export the latest Oracle objects<br/>remove noise files"]
+    C --> E["3. Export the latest Oracle objects<br/>remove noise files, record the MI update policy"]
     E --> M["4. migrate all to Azure SQL MI<br/>leading model, High or Extra High effort"]
     M --> R["5. Review reports and T-SQL<br/>profile Oracle data"]
     R -->|"changes needed"| M
@@ -58,7 +60,7 @@ flowchart TD
 |------|-------|
 | Migration engineer | Prerequisites, clone, run the agents, review the output ([2](#2-prerequisites)–[6](#6-review-the-output)) |
 | Oracle DBA | Export the objects, run the source-fact and profiling queries, provide a consistent data snapshot ([4](#4-export-the-latest-oracle-objects), [6.2](#62-run-the-oracle-profiling-queries), [7.6](#76-production-data-migration-from-oracle)) |
-| Azure / SQL Server DBA | Instance time zone, database, deployment, data load ([7](#7-deploy-to-azure-sql-managed-instance)) |
+| Azure / SQL Server DBA | Instance time zone and update policy ([4.6](#46-record-the-target-platform)), database, deployment, data load ([7](#7-deploy-to-azure-sql-managed-instance)) |
 | Security | Grants, users and roles ([7.4.5](#745-optional-opt-in-sections), [7.7](#77-post-deployment-setup)) |
 | Application team | Behaviour changes, acceptance testing, cutover |
 
@@ -73,7 +75,7 @@ flowchart TD
 | 1 | **GitHub Copilot** subscription with Copilot CLI enabled | Your organisation's policy must allow the models in [5.1](#51-choose-the-model-and-effort) and MCP servers. |
 | 2 | Access to `https://github.com/szenatti/oracle-to-tsql` | To clone the toolkit. |
 | 3 | **Oracle** read access to the source schema | To export DDL and run catalog and profiling queries. Export as the schema owner, or as a user with `SELECT_CATALOG_ROLE`, so the tools can generate complete DDL ([4.2](#42-option-a-oracle-sql-developer)). |
-| 4 | **Azure SQL Managed Instance** created with the **business time zone** | The time zone can only be set when the instance is created; the default is UTC. See [7.3.1](#731-time-zone). |
+| 4 | **Azure SQL Managed Instance** created with the **business time zone**, and its **update policy** known | The time zone can only be set when the instance is created; the default is UTC. See [7.3.1](#731-time-zone). The update policy (`SQLServer2022`, `SQLServer2025` or `AlwaysUpToDate`) decides which SQL Server release the converted code targets. Its default depends on how the instance was created. See [4.6](#46-record-the-target-platform). |
 | 5 | Permissions on the managed instance | Permission to create a database (or a DBA who creates it), and `db_owner` on it. For Microsoft Entra sign-in, an Entra admin must be set on the instance. |
 | 6 | Network path to the managed instance | Private endpoint on port **1433** (VNet, peered network, VPN or ExpressRoute), or the public endpoint on port **3342** if it's enabled and the network security group allows it. |
 | 7 | A **Windows** machine for SSMA (data migration only) | SSMA for Oracle runs on Windows 11 or Windows Server 2022 and later. Mac users need a Windows VM or jump box, or use another loader ([7.6](#76-production-data-migration-from-oracle)). |
@@ -88,7 +90,7 @@ flowchart TD
 | Python 3.13 and uv | Oracle documentation MCP server | `winget install -e --id Python.Python.3.13` and `winget install -e --id astral-sh.uv` | `brew install python@3.13 uv` |
 | `sqlcmd` (Go-based) | Deploy and verify | `winget install sqlcmd` | `brew install sqlcmd` |
 | Oracle SQL Developer *or* TOAD for Oracle | Export the DDL | Either | SQL Developer (TOAD for Oracle is Windows-only) |
-| Docker Desktop (recommended) | Lets the agents compile the output in a disposable SQL Server 2022 container during the migration. Start it before [5](#5-run-the-migration). On Apple silicon, turn on *Use Rosetta for x86_64/amd64 emulation* in Docker Desktop settings | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| Docker Desktop (recommended) | Lets the agents compile the output in a disposable SQL Server container that matches the target ([4.6](#46-record-the-target-platform)): SQL Server 2025 for a managed instance on the SQL Server 2025 or Always-up-to-date update policy, or when the policy is unknown; SQL Server 2022 on the SQL Server 2022 policy. Start it before [5](#5-run-the-migration). Use Linux containers. On Windows, use the WSL 2 backend. On Apple silicon, turn on *Use Rosetta for x86_64/amd64 emulation*: SQL Server images are amd64-only, and Microsoft doesn't support emulation, but it works for compiling. Give Docker at least 2 GB of memory | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
 | SQL Server Management Studio (optional) | Deploy from a GUI ([7.8](#78-ssms-alternative-windows)) | [Download SSMS](https://learn.microsoft.com/sql/ssms/install/install) | Not available |
 | SSMA for Oracle | Data migration ([7.6](#76-production-data-migration-from-oracle)) | [Install SSMA for Oracle](https://learn.microsoft.com/sql/ssma/oracle/installing-ssma-for-oracle-client-oracletosql) | Windows VM |
 | Azure CLI (optional) | Managed instance checks | `winget install -e --id Microsoft.AzureCLI` | `brew install azure-cli` |
@@ -102,9 +104,10 @@ git --version
 copilot --version
 sqlcmd --version
 uv --version
+docker info
 ```
 
-`sqlcmd --version` prints a version number for the Go-based `sqlcmd`. The older ODBC-based `sqlcmd` prints `Unknown Option`; see [7.3.3](#733-client-machine).
+`sqlcmd --version` prints a version number for the Go-based `sqlcmd`. The older ODBC-based `sqlcmd` prints `Unknown Option`; see [7.3.3](#733-client-machine). `docker info` must show a `Server:` section, which means Docker Desktop is running.
 
 ### 2.3 Documentation MCP servers
 
@@ -152,6 +155,7 @@ Set-Location oracle-migration
 | `tsql-output/` | Output. Converted T-SQL, same relative paths as the input |
 | `migration-reports/` | Output. One consolidated report per input file |
 | `migration-exclusions.json` | Your decisions on backup, dated and leftover tables |
+| `migration-target.json` | The target platform and update policy ([4.6](#46-record-the-target-platform)) |
 | `.github/` | Agents, conversion rules (skills) and the Copilot CLI extension |
 | `samples/` | Sample Oracle files for trying out the pipeline |
 
@@ -303,6 +307,70 @@ Get-ChildItem oracle-sql -Recurse -File | Select-String -Pattern 'Unable to rend
 - **Backup, dated and leftover tables.** The agents comment out tables such as `ORDERS_BAK`, `ORDERS_20211014` and `TMP_ORDERS`, and they flag ambiguous names (`_OLD`, `_NEW`, `_ARCHIVE`) for a decision. If you already know the answer, record it in `migration-exclusions.json` before you start. Format: [object-exclusions.md](.github/skills/oracle-tsql-reference/references/object-exclusions.md#project-overrides).
 - Optional, Copilot CLI only: ask *Scan all Oracle SQL files in the project*. The `scan_oracle_files` tool lists the files, and the excluded and flagged tables, before any conversion credits are spent.
 
+### 4.6 Record the target platform
+
+The agents convert for one target and compile the output in a SQL Server container that matches it. For Azure SQL Managed Instance, the match depends on the instance's **update policy**. **Refs**: [Update policy in Azure SQL Managed Instance](https://learn.microsoft.com/azure/azure-sql/managed-instance/update-policy)
+
+| Update policy | Converted code may use | Compile test container | Compatibility level |
+|---------------|------------------------|------------------------|---------------------|
+| `SQLServer2022` | SQL Server 2022 features | `mcr.microsoft.com/mssql/server:2022-latest` | 160 |
+| `SQLServer2025` | SQL Server 2025 features | `mcr.microsoft.com/mssql/server:2025-latest` | 170 |
+| `AlwaysUpToDate` | SQL Server 2025 features (the closest SQL Server release) | `2025-latest` | 170 |
+| Not known yet | SQL Server 2025 features, with a warning in every report until you confirm the policy | `2025-latest` | 170 |
+
+New instances created in the Azure portal default to the SQL Server 2025 policy. Instances created with PowerShell, the Azure CLI or older REST API versions default to SQL Server 2022. Changing the policy is one-way (2022 → 2025 → Always-up-to-date).
+
+1. Ask the Azure DBA for the policy, or read it yourself. In the portal: the managed instance → **Settings** → **Maintenance and updates**. Or with the Azure CLI:
+
+   **macOS**
+
+   ```bash
+   az login
+   az sql mi show --resource-group <resource-group> --name <mi-name> --query databaseFormat --output tsv
+   ```
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   az login
+   az sql mi show --resource-group <resource-group> --name <mi-name> --query databaseFormat --output tsv
+   ```
+
+2. Record it in `migration-target.json` at the repository root. You can let the orchestrator ask instead ([5.2](#52-option-a-copilot-cli-recommended)), but writing it here means everyone uses the same value. Replace `SQLServer2025` with `<mi-update-policy>`. The examples write the file as UTF-8 without a byte-order mark.
+
+   **macOS**
+
+   ```bash
+   cat > migration-target.json <<'EOF'
+   {
+     "platform": "azure-sql-mi",
+     "miUpdatePolicy": "SQLServer2025",
+     "compatibilityLevel": null,
+     "collation": null,
+     "testImage": null
+   }
+   EOF
+   ```
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   $Target = [ordered]@{ platform = 'azure-sql-mi'; miUpdatePolicy = 'SQLServer2025'; compatibilityLevel = $null; collation = $null; testImage = $null }
+   [IO.File]::WriteAllText((Join-Path $PWD 'migration-target.json'), ($Target | ConvertTo-Json))
+   ```
+
+   Leave `compatibilityLevel` as `null` for the level in the table above. Set it only if the target database will run at a lower level. Leave `collation` as `null` to let the evaluator recommend one ([6.1](#61-read-the-report)).
+
+3. Pre-pull the container image while you prepare the prompt. The download is 1.5–2 GB.
+
+   ```
+   docker pull --platform linux/amd64 mcr.microsoft.com/mssql/server:2025-latest
+   ```
+
+   The command is the same in zsh, bash and PowerShell. Use `2022-latest` for the SQL Server 2022 policy.
+
+The same file works for other targets (`sql-server-2019`, `sql-server-2022`, `sql-server-2025`, `azure-sql-db`), but this runbook covers deployment to a managed instance only. Rules: [target-platforms.md](.github/skills/oracle-tsql-reference/references/target-platforms.md).
+
 ---
 
 ## 5. Run the migration
@@ -349,19 +417,22 @@ The commands are the same on Windows (PowerShell) and macOS.
 
    Target:
    - Azure SQL Managed Instance, new dedicated database
+   - Update policy: <mi-update-policy> (from migration-target.json; say "unknown" if you don't know it)
    - Instance time zone: <time-zone-id>
    - SQL Server schema: <target-schema>
    - Collation: recommend one that keeps Oracle's case-sensitive comparisons, and record it in the report
    - One deployable script per source file in tsql-output/, one consolidated report per file in migration-reports/
    - If there are several output files, also write tsql-output/deploy_all.sql, which runs them in dependency order with :r $(OutDir)/<file>
-   - Add a Deployment section at the end of each report: run order, required collation, whether the script is all-or-nothing or can be rerun, safety checks and their error numbers, opt-in sections, objects not created, and the expected object counts
-   - Compile the output in a disposable SQL Server 2022 container, record the result and object counts in the report's validation section, and remove the container afterwards. If Docker isn't available, say so in the report
+   - Add a Deployment section at the end of each report: run order, required collation, compatibility level, whether the script is all-or-nothing or can be rerun, safety checks and their error numbers, opt-in sections, objects not created, and the expected object counts
+   - Compile the output in a disposable SQL Server container that matches the target in migration-target.json (compile-test.sh on macOS, compile-test.ps1 on Windows), record the result and object counts in the report's validation section (2.6), and remove the container afterwards. If Docker isn't available, say so in the report
    ```
 
-   For example: `Oracle 19c, schema HR`, `Database server clock: UTC+10:00 (Sydney)`, `Instance time zone: AUS Eastern Standard Time`, `SQL Server schema: HR`.
+   For example: `Oracle 19c, schema HR`, `Database server clock: UTC+10:00 (Sydney)`, `Update policy: SQLServer2025`, `Instance time zone: AUS Eastern Standard Time`, `SQL Server schema: HR`.
+
+   If `migration-target.json` doesn't have a target yet ([4.6](#46-record-the-target-platform)), the orchestrator asks for the update policy before it starts, saves your answer there, and shows the container image and compatibility level it will use.
 
    **Many files:** send the prompt as `/fleet <prompt>` (or start with `copilot --fleet`). Copilot then runs sub-agents in parallel.
-8. **Approve tool requests with care.** The agents write to `tsql-output/` and `migration-reports/` and run read-only commands. They never need Oracle or Azure credentials. Don't use `--allow-all` on a machine that can reach production databases.
+8. **Approve tool requests with care.** The agents write to `tsql-output/`, `migration-reports/` and `migration-target.json`. They run read-only commands, plus the compile-test script, which starts and removes a local SQL Server container that publishes no ports. They never need Oracle or Azure credentials. Don't use `--allow-all` on a machine that can reach production databases.
 9. Follow the progress:
 
    | Command | Shows |
@@ -408,7 +479,7 @@ Open `migration-reports/migration-<file>.md`. The sections below follow the tool
 
 | Section | What to check |
 |---------|---------------|
-| Evaluation summary | Complexity, Oracle version, **target collation**, counts, recommendation |
+| Evaluation summary | Complexity, Oracle version, **target platform** (update policy, compatibility level, test image), **target collation**, counts, recommendation |
 | 1.1 Object Inventory | Every source object is accounted for; compare with the inventory from [4.1](#41-record-the-source-facts) |
 | 1.2 Oracle-Specific Features | Data type, function, PL/SQL and syntax mappings. Look for clock functions (`SYSDATE`), sequences and `USER` |
 | 1.3 Semantic Differences | Findings (`F-nnn`) on behaviour that changes; 🔴 findings must be resolved or accepted by an owner |
@@ -416,7 +487,7 @@ Open `migration-reports/migration-<file>.md`. The sections below follow the tool
 | 1.5 Risk Assessment, 1.6 Migration Recommendations | Priorities |
 | 1.7 Data Profiling | Queries for the Oracle DBA ([6.2](#62-run-the-oracle-profiling-queries)) |
 | 1.8 Excluded and Commented-Out Code | Approve every `EX-` (commented out) and `FL-` (flagged) row |
-| Part 2: Validation | Compile result in the container, what was tested, and **what wasn't** |
+| Part 2: Validation | 2.6 Compile Test: image, server version, compatibility level, result and unresolved references. Also what was tested, and **what wasn't**, including managed instance restrictions a container can't check |
 | Part 3: Performance Analysis | Index and load recommendations |
 | Consolidated Action Items | Give every item an owner |
 | Deployment (requested in [5.2](#52-option-a-copilot-cli-recommended)) | Run order, collation, all-or-nothing or rerunnable, opt-in sections, expected counts. [7](#7-deploy-to-azure-sql-managed-instance) uses it |
@@ -432,7 +503,7 @@ Some mapping decisions depend on the data, for example whether a bare `NUMBER` h
 3. If a result changes a mapping, ask the agent to update the script and the report, then validate again:
    ```
    @oracle-to-tsql update tsql-output/<file>: <decision and the profiling result>; update the report
-   @tsql-validator validate tsql-output/<file> and compile it again in a disposable SQL Server 2022 container
+   @tsql-validator validate tsql-output/<file> and compile it again in a container matching migration-target.json
    ```
 
 `-- MIGRATION TODO:` comments that name a profiling check (for example `P7 pending`) are closed by the profiling results, not by editing code.
@@ -446,10 +517,31 @@ Query catalog: [oracle-profiling-queries.md](.github/skills/oracle-data-profilin
 - [ ] Every `EX-` and `FL-` row is approved, and the decisions are recorded in `migration-exclusions.json`.
 - [ ] The profiling queries have run and the data-dependent mappings are final.
 - [ ] Collation and time zone are decided and recorded.
-- [ ] Part 2 (Validation) shows the script compiled in a disposable SQL Server 2022 container, and the Deployment section lists the expected object counts. If the script changed since, ask `@tsql-validator` to compile it again.
+- [ ] The update policy in `migration-target.json` matches the managed instance (`az sql mi show … --query databaseFormat`), and no report still carries the "update policy unknown" warning.
+- [ ] Part 2 (Validation) shows the script compiled in a disposable SQL Server container matching the target (section 2.6: image and compatibility level), and the Deployment section lists the expected object counts. If the script or the target changed since, ask `@tsql-validator` to compile it again.
 - [ ] Every dependency in 1.4 (other schemas, database links) has a plan.
 - [ ] The application team has reviewed the behaviour changes in 1.3.
 - [ ] The reviewed package is stored and versioned ([6.4](#64-keep-the-reviewed-package)).
+
+To compile the package yourself, for example after editing a script by hand, run the toolkit's compile test from the repository root. Use the image and compatibility level from section 2.6 of the report: `2025-latest` and 170 for the SQL Server 2025 or Always-up-to-date policy, `2022-latest` and 160 for SQL Server 2022.
+
+**macOS**
+
+```bash
+.github/skills/oracle-tsql-reference/scripts/compile-test.sh \
+  --image mcr.microsoft.com/mssql/server:2025-latest --compat 170 \
+  --collation <collation> deploy_all.sql
+```
+
+**Windows (PowerShell)**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .github\skills\oracle-tsql-reference\scripts\compile-test.ps1 `
+  -Image mcr.microsoft.com/mssql/server:2025-latest -CompatibilityLevel 170 `
+  -Collation <collation> deploy_all.sql
+```
+
+Pass `<file>` instead of `deploy_all.sql` when there's only one output file. Exit code 0 means every file compiled; the summary lists the object counts to compare with the Deployment section. Details: [Compile test](.github/skills/oracle-tsql-reference/references/target-platforms.md#compile-test).
 
 ### 6.4 Keep the reviewed package
 
@@ -503,6 +595,7 @@ flowchart TD
 |------|---------|
 | Run order (one file, `deploy_all.sql`, or a list) | [7.4.3](#743-run-the-deployment) |
 | Required collation | [7.3.2](#732-target-database), [7.4.2](#742-create-the-database-and-test-the-connection) |
+| Compatibility level and update policy (from section 2.6 and `migration-target.json`) | [7.3.2](#732-target-database), [7.4.2](#742-create-the-database-and-test-the-connection) |
 | Script style: all-or-nothing or rerunnable (table below) | Recovering from a failed run ([7.4.3](#743-run-the-deployment)) |
 | Safety checks and their error numbers, for example a check that stops the script in `master` | [7.9](#79-troubleshooting) |
 | SQLCMD commands (`:ON ERROR EXIT`, `:r`, `$(var)`) | `sqlcmd` handles them; SSMS needs SQLCMD Mode ([7.8](#78-ssms-alternative-windows)) |
@@ -581,10 +674,10 @@ The connection test in [7.4.2](#742-create-the-database-and-test-the-connection)
 **If the result is `UTC` or another wrong time zone:**
 
 - ⛔ **Don't deploy or load data.** You can't change the time zone of an existing managed instance. Azure SQL Managed Instance also doesn't support the database-level and session-level settings (`ALTER DATABASE SCOPED CONFIGURATION SET TIME_ZONE`, `SET TIME ZONE`); they apply only to Azure SQL Database. See [SET TIME ZONE](https://learn.microsoft.com/sql/t-sql/statements/set-time-zone-transact-sql).
-- Create a **new** managed instance with the correct time zone:
-  - Azure portal: **Additional settings → Time zone**.
-  - ARM or Bicep: the `timezoneId` property, for example `"timezoneId": "<time-zone-id>"`.
-  - Azure CLI: `az sql mi create … --timezone-id "<time-zone-id>"`.
+- Create a **new** managed instance with the correct time zone, and the same update policy as `migration-target.json` ([4.6](#46-record-the-target-platform)):
+  - Azure portal: **Additional settings → Time zone**, and **SQL engine updates** for the update policy.
+  - ARM or Bicep: the `timezoneId` and `databaseFormat` properties, for example `"timezoneId": "<time-zone-id>"` and `"databaseFormat": "<mi-update-policy>"`.
+  - Azure CLI: `az sql mi create … --timezone-id "<time-zone-id>" --database-format <mi-update-policy>`.
 - If databases already exist on the wrong instance, move them with a cross-instance point-in-time restore, or backup and restore. Saved values are **not** converted; review rows created while the instance was on the wrong time zone.
 - Use the **same time zone** in every environment (development, test, production) and on both instances of a failover group.
 
@@ -605,10 +698,11 @@ Reference, including the list of supported time zone IDs: [Time zones in Azure S
 | 1 | **Time zone** = business time zone | [7.3.1](#731-time-zone) |
 | 2 | **Collation** = `<collation>` from the report | Oracle compares strings case-sensitively by default (`NLS_COMP = BINARY`); SQL Server's default collation doesn't. A binary (`_BIN2`) or case-sensitive (`_CS_`) collation keeps Oracle's behaviour. The instance (server) collation can stay at its default; the database collation is what matters. `#temp` tables use the `tempdb` collation, so converted code that creates them should set `COLLATE` explicitly or use `COLLATE DATABASE_DEFAULT`. |
 | 3 | **New, empty database** | `CREATE DATABASE [<database-name>] COLLATE <collation>;` ([7.4.2](#742-create-the-database-and-test-the-connection)) |
-| 4 | **Compatibility level** 150 or higher | The toolkit targets SQL Server 2019 and later. The connection test shows the level. |
-| 5 | **Deployment account** | `db_owner` on the target database. To create the database you also need `CREATE ANY DATABASE` (or ask a DBA). |
-| 6 | **Network access** | Private endpoint on port **1433**, or public endpoint `<mi-name>.public.<dns-zone>.database.windows.net` on port **3342** |
-| 7 | Full-Text Search, SQL Server Agent | Needed only if the report says so, for example to replace Oracle Text indexes or `DBMS_SCHEDULER` jobs. Both are available on the managed instance. |
+| 4 | **Compatibility level** = the level in the report (section 2.6) | 170 on the SQL Server 2025 or Always-up-to-date update policy, 160 on the SQL Server 2022 policy, unless `migration-target.json` sets a lower one. The compile test used this level, so a different one can change which code compiles (for example `REGEXP_LIKE` needs 170). The connection test shows the level. |
+| 5 | **Update policy** = `<mi-update-policy>` in `migration-target.json` | `az sql mi show --resource-group <resource-group> --name <mi-name> --query databaseFormat --output tsv` ([4.6](#46-record-the-target-platform)). If it differs, convert and compile again for the real policy before deploying. |
+| 6 | **Deployment account** | `db_owner` on the target database. To create the database you also need `CREATE ANY DATABASE` (or ask a DBA). |
+| 7 | **Network access** | Private endpoint on port **1433**, or public endpoint `<mi-name>.public.<dns-zone>.database.windows.net` on port **3342** |
+| 8 | Full-Text Search, SQL Server Agent | Needed only if the report says so, for example to replace Oracle Text indexes or `DBMS_SCHEDULER` jobs. Both are available on the managed instance. |
 
 #### 7.3.3 Client machine
 
@@ -753,7 +847,7 @@ Check that:
 
 - `database_name` is the expected database;
 - `collation_name` is the collation from the report;
-- `compat_level` is 150 or higher;
+- `compat_level` is the level in the report (section 2.6). If it's lower, and the report doesn't call for a lower level, raise it with `ALTER DATABASE [<database-name>] SET COMPATIBILITY_LEVEL = <level>;` before deploying;
 - `time_zone_id` is the business time zone, **not `UTC`** (unless the Oracle clock was UTC), and the `server_time` offset matches local time ([7.3.1](#731-time-zone)).
 
 **Stop here if any check fails.**
@@ -1088,6 +1182,10 @@ On macOS there's no SSMS; use `sqlcmd`.
 | `:r` can't find a file | Spaces in the `OutDir` path, or a wrong path | Move the package to a folder path without spaces ([7.4.3](#743-run-the-deployment)) |
 | Writes fail with error 1934 (`SET options have incorrect settings`) | Writer session settings | Use the settings listed in [7.6](#76-production-data-migration-from-oracle) step 3 |
 | Garbled characters in comments, names or logs (Windows) | ODBC-based `sqlcmd` without UTF-8 | Add `-f 65001` (`$Enc`) |
+| `Msg 195 … is not a recognized built-in function name` (for example `REGEXP_LIKE`) | The script uses a feature above the instance's update policy or the database's compatibility level | Check 7.3.2 items 4–5. If the policy in `migration-target.json` was wrong, correct it and convert and compile again ([4.6](#46-record-the-target-platform)) |
+| Report 2.6 says "Not compiled" | Docker wasn't running during validation | Start Docker Desktop (`docker info`), then run the compile test ([6.3](#63-sign-off-checklist)) or ask `@tsql-validator` to compile again |
+| Windows: `compile-test.ps1 cannot be loaded because running scripts is disabled` | PowerShell execution policy | Run it through `powershell -NoProfile -ExecutionPolicy Bypass -File …` as shown in [6.3](#63-sign-off-checklist) |
+| Compile test exit code 2: `The container stopped` | Docker Desktop has too little memory, or (Apple silicon) Rosetta emulation is off | Give Docker at least 2 GB; turn on *Use Rosetta for x86_64/amd64 emulation* |
 
 ---
 
@@ -1101,8 +1199,8 @@ Fill in this record for each migration and keep it with the reviewed package ([6
 | Source facts | Oracle version, character sets, `NLS_COMP`, server clock ([4.1](#41-record-the-source-facts)) |
 | Pipeline | Copilot CLI or VS Code, fleet mode or not, model and effort, date |
 | Output | Files in `tsql-output/` and `migration-reports/`, with the version or tag ([6.4](#64-keep-the-reviewed-package)) |
-| Main decisions | Collation, time zone, target schema, main type mappings, exclusions (`EX-` rows) |
-| Tested | Container compile and checks from Part 2 (Validation); what wasn't tested |
+| Main decisions | Target platform and update policy (`migration-target.json`), compatibility level, collation, time zone, target schema, main type mappings, exclusions (`EX-` rows) |
+| Tested | Container compile from Part 2 (section 2.6: image tag, server version and CU, compatibility level) and other checks; what wasn't tested |
 | Sign-off | Who approved the checklist in [6.3](#63-sign-off-checklist), and when |
 | Deployed | Environment, instance, database, date, who deployed, log location, verification result ([7.4.4](#744-verify)) |
 | Data load | Snapshot (time or SCN), loader, reconciliation result ([7.6](#76-production-data-migration-from-oracle)) |

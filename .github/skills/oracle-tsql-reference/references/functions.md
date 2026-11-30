@@ -15,7 +15,7 @@ Merged from the previous tables in `copilot-instructions.md` and `@oracle-to-tsq
 
 | Oracle | T-SQL | ⚠️ Gotcha |
 |--------|-------|-----------|
-| `\|\|` | `CONCAT()` | Not `+`: it propagates NULL. |
+| `\|\|` | `CONCAT()` | Not `+`, and not the SQL Server 2025 `\|\|` operator: both propagate NULL (verified `'a' \|\| NULL` → NULL). |
 | `SUBSTR(s, p, n)` | `SUBSTRING(s, p, n)` | ⚠️ `p = 0`: Oracle treats it as 1, SQL Server returns one character fewer (verified `SUBSTRING(N'abc', 0, 2)` → `'a'`). Use `SUBSTRING(s, 1, n)`. Negative `p` counts from the end in Oracle: `SUBSTRING(s, LEN(s + N'x') - 1 + p + 1, n)`. **Refs**: [Oracle SUBSTR](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/SUBSTR.html) · [SUBSTRING](https://learn.microsoft.com/en-us/sql/t-sql/functions/substring-transact-sql) |
 | `INSTR(s, sub)` | `CHARINDEX(sub, s)` | Argument order is reversed. |
 | `INSTR(s, sub, pos)` | `CHARINDEX(sub, s, pos)` | Negative `pos` (search backwards) has no equivalent. |
@@ -32,8 +32,8 @@ Merged from the previous tables in `copilot-instructions.md` and `@oracle-to-tsq
 | `INITCAP(s)` | Custom function | No native equivalent. |
 | `LISTAGG(col, sep)` | `STRING_AGG(CAST(CASE WHEN DATALENGTH(col) = 0 THEN NULL ELSE col END AS NVARCHAR(MAX)), sep)` | ⚠️ Oracle skips `''` (NULL). Cast to `NVARCHAR(MAX)`: without it, results over 8000 bytes fail (verified error 9829). `LISTAGG(DISTINCT …)` → aggregate a `SELECT DISTINCT` subquery. **Refs**: [STRING_AGG](https://learn.microsoft.com/en-us/sql/t-sql/functions/string-agg-transact-sql) |
 | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY x)` | `STRING_AGG(…, sep) WITHIN GROUP (ORDER BY x)` | Supported wherever `STRING_AGG` is (SQL Server 2017+; verified) — an earlier note said 2022+. Apply the same `DATALENGTH` and `NVARCHAR(MAX)` handling. **Refs**: [STRING_AGG](https://learn.microsoft.com/en-us/sql/t-sql/functions/string-agg-transact-sql) |
-| `REGEXP_LIKE(s, p)` | `s LIKE pattern` when the pattern is simple | No native regex before SQL Server 2025; use CLR or the application layer. |
-| `REGEXP_REPLACE` / `REGEXP_SUBSTR` / `REGEXP_INSTR` / `REGEXP_COUNT` | Nested `REPLACE`, `SUBSTRING` + `PATINDEX`, or CLR | No native regex. |
+| `REGEXP_LIKE(s, p [, m])` | Target on SQL Server 2025, Azure SQL Database, or Managed Instance with the 2025 or Always-up-to-date policy, **at compatibility level 170**: `REGEXP_LIKE(s, p [, flags])` in a `WHERE`, `CASE WHEN` or `CHECK`. Otherwise: `s LIKE pattern` when the pattern is simple | Map the match parameters and check the RE2 differences (verified: no back-references in the pattern; case-sensitive even in a `_CI_` collation). Below the target, use CLR (not on Azure SQL Database) or the application layer. See [target-platforms.md — regular expressions](./target-platforms.md#regular-expressions). **Refs**: [REGEXP_LIKE](https://learn.microsoft.com/sql/t-sql/functions/regexp-like-transact-sql) |
+| `REGEXP_REPLACE` / `REGEXP_SUBSTR` / `REGEXP_INSTR` / `REGEXP_COUNT` | Same names when the target engine is SQL Server 2025 or its Azure equivalent (any compatibility level). Otherwise: nested `REPLACE`, `SUBSTRING` + `PATINDEX`, or CLR | ⚠️ `REGEXP_REPLACE` returning `''` stays `''` in SQL Server (verified); apply the empty-string rule. Same RE2 differences as `REGEXP_LIKE`. |
 
 ## Date and time functions
 
@@ -42,10 +42,10 @@ Merged from the previous tables in `copilot-instructions.md` and `@oracle-to-tsq
 | `SYSDATE` | `GETDATE()` or `SYSDATETIME()` | `SYSDATETIME()` returns `DATETIME2`. |
 | `SYSTIMESTAMP` | `SYSDATETIMEOFFSET()` | |
 | `SYS_EXTRACT_UTC(SYSTIMESTAMP)` | `SYSUTCDATETIME()` | Reversed from the SQL Server→Oracle mapping. **Refs**: [SYSUTCDATETIME](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) · [oracle/skills date functions](https://github.com/oracle/skills/blob/main/db/migrations/migrate-sqlserver-to-oracle.md) |
-| `CURRENT_DATE` / `LOCALTIMESTAMP` | `GETDATE()` / `SYSDATETIME()` | Oracle uses the session time zone; SQL Server has none. Add a `-- MIGRATION NOTE:`. |
+| `CURRENT_DATE` / `LOCALTIMESTAMP` | `GETDATE()` / `SYSDATETIME()` | Oracle uses the session time zone; SQL Server has none. Add a `-- MIGRATION NOTE:`. ⚠️ Not the SQL Server 2025 `CURRENT_DATE`: it returns `date` with no time part (verified). On Azure SQL Database the clock is always UTC. |
 | `EXTRACT(YEAR\|MONTH\|DAY FROM d)` | `YEAR(d)` / `MONTH(d)` / `DAY(d)` or `DATEPART(…)` | **Refs**: [DATEPART](https://learn.microsoft.com/en-us/sql/t-sql/functions/datepart-transact-sql) |
 | `TRUNC(d)` | `CAST(d AS DATE)` | |
-| `TRUNC(d, 'MM')` | `DATETRUNC(MONTH, d)` (2022+) or `DATEADD(MONTH, DATEDIFF(MONTH, 0, d), 0)` | |
+| `TRUNC(d, 'MM')` | `DATETRUNC(MONTH, d)` (target engine 2022+) or `DATEADD(MONTH, DATEDIFF(MONTH, 0, d), 0)` | |
 | `TRUNC(d, 'YYYY')` | `DATEFROMPARTS(YEAR(d), 1, 1)` | |
 | `TRUNC(d, 'IW')` (ISO week start) | `DATEADD(DAY, -((DATEPART(WEEKDAY, d) + @@DATEFIRST - 2) % 7), CAST(d AS DATE))` | Independent of `@@DATEFIRST` (verified). |
 | `ADD_MONTHS(d, n)` | `CASE WHEN CAST(d AS DATE) = EOMONTH(d) THEN EOMONTH(DATEADD(MONTH, n, d)) ELSE DATEADD(MONTH, n, d) END` | ⚠️ Oracle keeps month-end dates at month-end; `DATEADD` doesn't (verified `2024-02-29` + 1 month → `2024-03-29` vs Oracle `2024-03-31`). `EOMONTH` returns `DATE`, so add any time part back. **Refs**: [Oracle ADD_MONTHS](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ADD_MONTHS.html) · [EOMONTH](https://learn.microsoft.com/en-us/sql/t-sql/functions/eomonth-transact-sql) |
@@ -104,7 +104,7 @@ Verified on SQL Server 2022 for both `TO_CHAR` (formatting) and `TO_DATE` (parsi
 |--------|-------|-----------|
 | `MOD(a, b)` | `CASE WHEN b = 0 THEN a ELSE a % b END` | ⚠️ Oracle returns `a` when `b` is 0; `%` raises error 8134 (verified). The sign follows the dividend in both (verified `-7 % 3` → `-1`). **Refs**: [Oracle MOD](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/MOD.html) |
 | `TRUNC(n, d)` | `ROUND(n, d, 1)` | Third argument `1` truncates. |
-| `GREATEST(a, b, c)` | `CASE WHEN a IS NULL OR b IS NULL OR c IS NULL THEN NULL ELSE (SELECT MAX(v) FROM (VALUES (a), (b), (c)) AS t(v)) END` | ⚠️ SQL Server ignores NULL arguments; Oracle returns NULL. 2022+: `GREATEST(a, b, c)` inside the same NULL guard. See [semantic-differences §10](./semantic-differences.md#10-greatest--least-with-null). |
+| `GREATEST(a, b, c)` | `CASE WHEN a IS NULL OR b IS NULL OR c IS NULL THEN NULL ELSE (SELECT MAX(v) FROM (VALUES (a), (b), (c)) AS t(v)) END` | ⚠️ SQL Server ignores NULL arguments; Oracle returns NULL. Target engine 2022+: `GREATEST(a, b, c)` inside the same NULL guard. See [semantic-differences §10](./semantic-differences.md#10-greatest--least-with-null). |
 | `LEAST(a, b, c)` | Same pattern with `MIN` / `LEAST` | Same as `GREATEST`. |
 | `CEIL(n)` | `CEILING(n)` | |
 | `POWER` / `ABS` / `FLOOR` / `SIGN` | Same | |

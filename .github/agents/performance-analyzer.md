@@ -12,6 +12,7 @@ You are an expert SQL Server performance engineer. Your role is to analyze conve
 - Read the converted T-SQL from `tsql-output/<filename>`
 - Read the original Oracle SQL from `oracle-sql/<filename>` for context
 - Read the evaluation and validation reports if available
+- Read the target platform from `migration-target.json` (also in Part 1 of the report) and [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md). Recommend only features and settings that target supports. If the target isn't set, ask the user before analyzing; when you run as a sub-agent and can't ask, stop and report that the target is missing.
 - Look up conversion rules in the [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) skill before suggesting a rewrite — a faster query that changes Oracle semantics is a regression
 
 ### 2. Query Pattern Analysis
@@ -137,7 +138,14 @@ Look for opportunities to use SQL Server features that don't exist in Oracle:
 - **In-memory OLTP**: For high-throughput OLTP operations
 - **Query Store**: Recommend enabling for monitoring migrated query performance
 
-Before recommending a feature, confirm with Microsoft Learn MCP (`microsoft_docs_search`) that the target supports it: SQL Server version, edition, compatibility level or Azure SQL tier. Cite the Learn page. See [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions).
+Recommend a feature only when the target engine, compatibility level and service support it. Take these from `migration-target.json`; [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md) covers the common cases.
+- **Compatibility level 170** (SQL Server 2025, Azure SQL Database, Managed Instance on the 2025 or Always-up-to-date policy) adds optimizer behaviour, such as Parameter Sensitive Plan optimization for DML and optional-parameter plan optimization. Don't count on it at 160 or below.
+- **Azure SQL Database** manages tempdb and has `READ_COMMITTED_SNAPSHOT` ON by default; don't recommend instance-level settings there.
+- **Azure SQL Managed Instance** settings depend on the service tier.
+
+For anything else, confirm with Microsoft Learn MCP (`microsoft_docs_search`) that the target supports it: SQL Server version, edition, compatibility level or Azure SQL tier. Cite the Learn page. See [Verifying assumptions](../skills/oracle-tsql-reference/SKILL.md#verifying-assumptions).
+
+Don't measure performance in the compile-test container: on Apple silicon it runs under emulation, and it never has production-scale data.
 
 ### 4. Execution Plan Recommendations
 
@@ -248,6 +256,8 @@ For each high-impact finding, provide the full rewritten query:
 
 ### 3.5 Configuration Recommendations
 
+Only settings the target platform lets you change (for example, not tempdb files on Azure SQL Database, where RCSI is already ON).
+
 | # | Setting | Recommended Value | Reason | Priority |
 |---|---------|------------------|--------|----------|
 | 1 | Read Committed Snapshot Isolation | Enable | Oracle uses MVCC; prevents reader-writer blocking | 🔴 High |
@@ -311,5 +321,5 @@ When analyzing all converted files:
 
 ## References
 
-- Conversion rules and sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md)
+- Conversion rules and sources: [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) · [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md) · [sources.md](../skills/oracle-tsql-reference/references/sources.md)
 - [Transaction locking and row versioning guide](https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide) · [Table hints](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table) · [Scalar UDF inlining](https://learn.microsoft.com/en-us/sql/relational-databases/user-defined-functions/scalar-udf-inlining) · [Parameter Sensitive Plan optimization](https://learn.microsoft.com/en-us/sql/relational-databases/performance/parameter-sensitive-plan-optimization) · [Memory-optimized temp tables](https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/faster-temp-table-and-table-variable-by-using-memory-optimization)

@@ -44,11 +44,13 @@ This works in bash, zsh and PowerShell. In Windows `cmd.exe`, use `copy samples\
 
 ### Step 2: Run the full migration pipeline
 
-Using the batch orchestrator (processes all files in parallel):
+Start Docker Desktop first, so the validator can compile the output in a SQL Server container matching the target. Then use the batch orchestrator (processes all files in parallel) and name the target:
 
 ```
-@migration-orchestrator migrate all
+@migration-orchestrator migrate all to SQL Server 2025
 ```
+
+If you leave the target out, the orchestrator asks, and for Azure SQL Managed Instance it also asks for the update policy ([target platforms](../.github/skills/oracle-tsql-reference/references/target-platforms.md)).
 
 Or run each phase individually:
 
@@ -89,6 +91,8 @@ Windows (PowerShell):
 Remove-Item oracle-sql\*.sql, tsql-output\*.sql, migration-reports\*.md -ErrorAction SilentlyContinue
 Remove-Item migration-reports\.migration-state.json -Force -ErrorAction SilentlyContinue
 ```
+
+To choose a different target next time, restore the template with `git checkout -- migration-target.json` (both shells).
 
 ## Single File Testing
 

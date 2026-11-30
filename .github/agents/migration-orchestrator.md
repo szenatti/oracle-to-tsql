@@ -17,6 +17,19 @@ You may be running in **VS Code Copilot Chat** or **Copilot CLI**. Adapt your ap
 
 ## Workflow
 
+### Step 0: Resolve the Target Platform
+
+The target decides which SQL Server features the agents may use and which container the validator compiles in ([target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md)). Settle it **before any phase**, because sub-agents can't ask the user.
+
+1. Read it with `get_migration_target` (Copilot CLI), or read `migration-target.json` at the repository root.
+2. If the target is set and valid, show it in the plan. Include any warning, such as an unknown Managed Instance update policy being tested as SQL Server 2025.
+3. If `platform` is `null`, the file is missing or it has errors, **ask the user** before anything else, unless their prompt already states the platform clearly. Ask with the ask-user tool if you have one, otherwise in chat:
+   - Which platform will the code run on? SQL Server 2019, 2022 or 2025, Azure SQL Managed Instance, or Azure SQL Database.
+   - For Azure SQL Managed Instance: which update policy does it use? `SQLServer2022`, `SQLServer2025`, `AlwaysUpToDate`, or unknown. They can check with `az sql mi show -g <resource-group> -n <instance> --query databaseFormat -o tsv`, or in the portal under **Maintenance and updates**. Unknown is tested as SQL Server 2025.
+   - Optional: a compatibility level or collation that's already decided.
+4. Save the answer with `set_migration_target`, or write `migration-target.json` in VS Code, and show the resolved target. "Migrate to Azure" alone doesn't say which service: confirm it rather than guess.
+5. Check Docker for the compile test: `docker info` (same command in bash, zsh and PowerShell). If Docker isn't running, say so in the plan: validation still runs, but Part 2 will say "Not compiled".
+
 ### Step 1: Discover Files
 
 Find all SQL files in `oracle-sql/`, including subfolders:
@@ -83,7 +96,8 @@ Read the file `.github/agents/tsql-validator.md` for rules, then:
 - Read both the original Oracle file and the converted T-SQL
 - Read the migration report for context (Part 1: Evaluation)
 - Check structural compliance, semantic equivalence, common conversion bugs, and that commented-out code matches section 1.8
-- **Update** section 1.8 (Verified column), then **replace** the `<!-- PHASE:VALIDATION -->` section in `migration-reports/migration-<filename>.md` with Part 2 (Validation)
+- Compile the converted T-SQL in a disposable SQL Server container that matches the target ([Compile test](../skills/oracle-tsql-reference/references/target-platforms.md#compile-test)), running `compile-test.sh` on macOS/Linux or `compile-test.ps1` on Windows
+- **Update** section 1.8 (Verified column), then **replace** the `<!-- PHASE:VALIDATION -->` section in `migration-reports/migration-<filename>.md` with Part 2 (Validation), including 2.6 Compile Test
 
 #### Phase 4: Performance Analysis
 Read the file `.github/agents/performance-analyzer.md` for rules, then:
@@ -120,14 +134,16 @@ Use this template for the replacement:
 
 ### Step 4: Report Progress
 
-After each file completes, show a status summary:
+After each file completes, show a status summary, with the target on the first line:
 
 ```
-| File | Evaluated | Converted | Validated | Analyzed | Excluded | Flagged |
-|------|-----------|-----------|-----------|----------|----------|---------|
-| file1.sql | ✅ | ✅ | ✅ | ✅ | 2 (5 stmts) | 1 |
-| file2.sql | ✅ | ✅ | ⬜ | ⬜ | 0 | 0 |
-| file3.sql | ⬜ | ⬜ | ⬜ | ⬜ | – | – |
+Target: Azure SQL Managed Instance (SQL Server 2025 update policy) — compatibility level 170, compiled on mcr.microsoft.com/mssql/server:2025-latest
+
+| File | Evaluated | Converted | Validated | Compiled | Analyzed | Excluded | Flagged |
+|------|-----------|-----------|-----------|----------|----------|----------|---------|
+| file1.sql | ✅ | ✅ | ✅ | ✅ | ✅ | 2 (5 stmts) | 1 |
+| file2.sql | ✅ | ✅ | ⬜ | ⬜ | ⬜ | 0 | 0 |
+| file3.sql | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | – | – |
 ```
 
 Each file has a single consolidated report at `migration-reports/migration-<filename>.md` that is built incrementally as phases complete.
@@ -136,17 +152,23 @@ Each file has a single consolidated report at `migration-reports/migration-<file
 
 When the `task` tool is available, you can dispatch sub-agents for parallel processing:
 
-1. Use `generate_batch_plan(phase)` to get work items with ready-to-use prompts
+1. Use `generate_batch_plan(phase)` to get work items with ready-to-use prompts. It refuses to plan until the target is set (Step 0), and adds the target to every prompt.
 2. Use `claim_work_item(relPath, phase)` to lock each file
 3. Launch up to 5 `task` sub-agents in `background` mode simultaneously
 4. After completion, use `complete_work_item` or `fail_work_item` to update state
 5. Process in batches of 5, waiting for each batch to finish
+6. **After the validate batches**, compile the whole package yourself, once. Each SQL Server container needs about 2 GB of memory, so validate sub-agents don't start their own; their prompts tell them to leave section 2.6 as `⏳ Pending package compile`.
+   - Run `compile-test.sh` (macOS/Linux) or `compile-test.ps1` (Windows) with the target's image, compatibility level and collation.
+   - Pass `deploy_all.sql`, or every converted file in dependency order ([Compile test](../skills/oracle-tsql-reference/references/target-platforms.md#compile-test)).
+   - Copy the result into section 2.6 of every report, marking the files that failed or were skipped.
+   - If a file fails, fix the cause with `@oracle-to-tsql`, then compile again.
 
 **Note**: Phases must run sequentially (evaluate → convert → validate → analyze) because each phase writes to the same consolidated report file. Within each phase, multiple files can be processed in parallel.
 
 Each sub-agent prompt should instruct the agent to:
 - Read the relevant `.github/agents/<phase-agent>.md` for rules
 - Read `.github/skills/oracle-tsql-reference/SKILL.md` and the reference files it lists for the constructs in the source
+- Use the target platform from `migration-target.json` (the `## Target platform` section that `generate_batch_plan` adds)
 - Process the single assigned file
 - Save output to the correct path
 
@@ -159,12 +181,15 @@ Each sub-agent prompt should instruct the agent to:
 | "convert all" | Run convert phase on all unconverted files |
 | "validate all" | Run validate phase on all unvalidated files |
 | "analyze all" | Run analyze phase on all unanalyzed files |
-| "status" | Show which files have been processed through which phases |
+| "status" | Show the target and which files have been processed through which phases |
+| "set target" / "change target" | Ask for the platform (and the Managed Instance update policy), save it, and list the files that were converted for the previous target and need converting and validating again |
+| "compile" | Compile the whole package in a container that matches the target and update section 2.6 of every report |
 | "<phase> <file>" | Run one phase on one specific file |
 
 ## Important Notes
 
 - **Phase order matters**: evaluate → convert → validate → analyze. Don't skip phases.
+- **Target first**: no phase runs until `migration-target.json` has a valid platform (Step 0). If the user changes the target later, earlier output may use features the new target lacks: reset and rerun convert, validate and analyze for the affected files.
 - **Each phase writes to a single consolidated report**: `migration-reports/migration-<filename>.md`. The evaluate phase creates it; subsequent phases replace their placeholder sections using `<!-- PHASE:* -->` markers.
 - **Finalize the report after all phases**: Replace the `<!-- PHASE:ACTIONS -->` placeholder with merged, deduplicated action items from all phases.
 - **Read the agent rules**: Before each phase, read the corresponding agent `.md` file for detailed conversion rules and report templates.
@@ -189,5 +214,5 @@ Each sub-agent prompt should instruct the agent to:
 
 ## References
 
-- [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) (rules, with sources in [sources.md](../skills/oracle-tsql-reference/references/sources.md)) · [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md)
+- [oracle-tsql-reference](../skills/oracle-tsql-reference/SKILL.md) (rules, with sources in [sources.md](../skills/oracle-tsql-reference/references/sources.md)) · [target-platforms.md](../skills/oracle-tsql-reference/references/target-platforms.md) · [oracle-data-profiling](../skills/oracle-data-profiling/SKILL.md)
 - [SSMA for Oracle](https://learn.microsoft.com/en-us/sql/ssma/oracle/sql-server-migration-assistant-for-oracle-oracletosql) — Microsoft's tool for bulk schema conversion and data migration in this direction · [Oracle to SQL Server migration guide](https://learn.microsoft.com/en-us/sql/sql-server/migrate/guides/oracle-to-sql-server)

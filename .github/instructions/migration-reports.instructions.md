@@ -110,8 +110,8 @@ Each Oracle SQL file produces a **single** consolidated migration report built i
 
 Structure:
 1. **Report Header** — source file, date (created by evaluator)
-2. **Part 1: Evaluation** — complexity, source Oracle version, target collation, object inventory, Oracle-specific features, semantic differences, dependencies, risks, recommendations, data profiling queries for mappings pending profiling (created by `@oracle-evaluator`), and **1.8 Excluded and Commented-Out Code** (at `<!-- PHASE:EXCLUSIONS -->`; created by the evaluator, updated by `@oracle-to-tsql` and `@tsql-validator` in the same run)
-3. **Part 2: Validation** — structural checks, semantic equivalence, completeness, findings, test scenarios (replaced by `@tsql-validator` at `<!-- PHASE:VALIDATION -->`)
+2. **Part 1: Evaluation** — complexity, source Oracle version, target platform (from `migration-target.json`), target collation, object inventory, Oracle-specific features, semantic differences, dependencies, risks, recommendations, data profiling queries for mappings pending profiling (created by `@oracle-evaluator`), and **1.8 Excluded and Commented-Out Code** (at `<!-- PHASE:EXCLUSIONS -->`; created by the evaluator, updated by `@oracle-to-tsql` and `@tsql-validator` in the same run)
+3. **Part 2: Validation** — structural checks, semantic equivalence, completeness, findings, test scenarios, and **2.6 Compile Test** in a SQL Server container matching the target (replaced by `@tsql-validator` at `<!-- PHASE:VALIDATION -->`; after parallel validation the orchestrator fills in 2.6 from one package compile)
 4. **Part 3: Performance Analysis** — query patterns, findings, index recommendations, optimized code, configuration, testing (replaced by `@performance-analyzer` at `<!-- PHASE:PERFORMANCE -->`)
 5. **Consolidated Action Items** — merged and deduplicated from all phases, sorted by severity (replaced by orchestrator at `<!-- PHASE:ACTIONS -->`)
 

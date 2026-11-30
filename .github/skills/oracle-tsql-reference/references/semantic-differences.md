@@ -226,15 +226,16 @@ Skip the NULL guard only when every argument is `NOT NULL`.
 
 ## 11. String concatenation with NULL
 
-Oracle `||` ignores NULL operands; T-SQL `+` returns NULL if any operand is NULL.
+Oracle `||` ignores NULL operands; T-SQL `+` returns NULL if any operand is NULL, and so does the `||` operator added in SQL Server 2025 (verified on SQL Server 2025).
 
 ```sql
 -- Oracle:  'Hello' || NULL || 'World'        = 'HelloWorld'
 -- T-SQL:   'Hello' + NULL + 'World'          = NULL
+-- T-SQL:   'Hello' || NULL || 'World'        = NULL           -- SQL Server 2025: same as +
 -- T-SQL:   CONCAT('Hello', NULL, 'World')    = 'HelloWorld'   -- use CONCAT
 ```
 
-**Refs**: [Oracle — Nulls (all operators except concatenation return null)](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Nulls.html) · [SQL Server — CONCAT](https://learn.microsoft.com/en-us/sql/t-sql/functions/concat-transact-sql)
+**Refs**: [Oracle — Nulls (all operators except concatenation return null)](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Nulls.html) · [SQL Server — CONCAT](https://learn.microsoft.com/en-us/sql/t-sql/functions/concat-transact-sql) · [SQL Server — \|\| (string concatenation)](https://learn.microsoft.com/sql/t-sql/language-elements/string-concatenation-pipes-transact-sql)
 
 ---
 
